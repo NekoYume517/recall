@@ -24,6 +24,11 @@
 //      形态的数字，否则下一轮加测试时又只改常量、文档留旧值。
 //
 // 判据是双向的：常量改了文档没改 ⇒ 红；文档多写一个旧数字 ⇒ 也红。
+//
+// **2026-11-29 补（RC-22-5c）**：上面两条把「文档」与「常量」拧在一起，却没有
+// 任何东西把「常量」与**现实**拧在一起。实测它俩一起漂过：常量 749 / DEMO 749，
+// 而 `moon test` 报 751。现在由 `RC-22-5c` 数源码树里的 `test "…"` 块来闭这条
+// ——加测试不改常量，套件直接红，不再需要谁记得。
 
 ///|
 /// 从一段文本里抽出所有「N 个测试」与「Total tests: N」形态的计数。
@@ -82,4 +87,46 @@ test "RC-22-5b: 权威声明本身不是 0（反向判据：不许用 0 蒙过�
   assert_eq(got.length(), 2)
   assert_eq(got[0], 123)
   assert_eq(got[1], 456)
+}
+
+///|
+/// 源码树里的 `test "…"` 块数。两个能放测试的目录，与 bitnum / ltcode 同形。
+fn rc22_tree_test_count() -> Int32 raise {
+  let mut total = 0
+  for dir in ["src", "cmd/recall"] {
+    for name in @fs.read_dir(dir) {
+      if name.has_suffix(".mbt") {
+        let text = @fs.read_file_to_string("\{dir}/\{name}")
+        for line in text.split("\n") {
+          // `test "…" {` 在第 0 列；注释里的 `test` 前面有 `//`，不会误计。
+          if line.has_prefix("test \"") {
+            total = total + 1
+          }
+        }
+      }
+    }
+  }
+  total
+}
+
+///|
+/// **RC-22-5c（2026-11-29 补）**：权威声明必须等于**源码树真实条数**。
+///
+/// 5/5b 两条只把 `DEMO.md` 与常量拧在一起，却没有任何东西把常量与**现实**
+/// 拧在一起 —— 于是它俩可以一起漂。实测就漂了：写这条时常量是 749、DEMO 也是
+/// 749，而 `moon test` 报的是 **751**（两轮共加了 2 条测试，两边都没人改）。
+/// 判据「文档 == 常量」全绿，用户照着 DEMO 对数会以为少了 2 条。
+///
+/// 修法与 bitnum（第 19 轮）、ltcode（LT39）、copybook（2026-11-29）一致：
+/// 数源码树里的 `test "…"` 块。它是**仓库内可读**的事实，`moon test` 的
+/// `Total tests:` 就是它——不需要起进程。
+test "RC-22-5c: 权威声明 == 源码树真实 `test \"` 条数" {
+  let actual = rc22_tree_test_count() catch { _ => -1 }
+  // 哨兵：树里确实有几百条，读目录失败（-1）或数空（0）不能蒙过相等。
+  assert_true(actual > 700)
+  if actual != docs_test_count() {
+    fail(
+      "docs_test_count() 是 \{docs_test_count()}，源码树有 \{actual} 条测试",
+    )
+  }
 }
