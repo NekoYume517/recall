@@ -19,8 +19,13 @@
 //      一致（差不超过半个显示单位）——这条若红就是边界算错。
 //
 // 修法：标签精度不再只看桶宽（基数 1/2/3/4 位），而是继续往上抬到「没有桶
-// 退化」为止（上限 12 位），见 `curve_label_digits`；桶宽 ≥ 1e-4 天的常见
-// 情况一个字符都不变。
+// 退化」为止（上限 12 位），见 `curve_label_digits`。
+//
+// RC-33 追加（2026-11-30）：只「不退化」还不够——两端都朝里收也能满足它
+// （真桶 `[0.00091, 0.00104]` 印成 `[0.0009, 0.0010]`，上界比样本还小）。
+// 现在两端**朝外**取整（下界 floor / 上界 ceil），包含性由
+// `curve_label_containment_wbtest.mbt` 单独锁；本文件的三条只保证
+// 「不退化 / 样本可读 / 格点上档位不变」。
 //
 // 证伪：把 `curve_label_digits` 换回「只看桶宽」的 4 位上限，A 与 B 同时红
 // （B 会报样本 0.0006944444 不在 `[0.0007, 0.0007)` 里）。
@@ -77,8 +82,10 @@ test "RC-31: 非空桶的标签不许退化成 [x, x)（上下界必须打印得
   assert_true(curve[0].1 - curve[0].0 < 0.0001)
   for i, row in curve {
     if !(row.0 == 0.0 && row.1 == 0.0) {
-      let lo = fmt_float(row.0, curve_label_digits(curve, 4))
-      let hi = fmt_float(row.1, curve_label_digits(curve, 4))
+      // RC-33 起两端朝外取整（下界 floor / 上界 ceil），不再用最近取整。
+      let digits = curve_label_digits(curve, 4)
+      let lo = fmt_scaled(scaled_floor(row.0, digits), digits)
+      let hi = fmt_scaled(scaled_ceil(row.1, digits), digits)
       if lo == hi {
         fail(
           "桶 \{i} 的标签退化了：\{labels[i]}（真实边界 \{row.0} / \{row.1}）",
@@ -105,19 +112,20 @@ test "RC-31b: 标签区间必须真的包含桶里的样本（区分「显示舍
       }
       if inside {
         hits = hits + 1
-        // 标签里的两个数必须是**真实边界**按当前精度打印出来的串（不是另一套
-        // 边界），这样「打印区间包含样本」才可读作「桶归属正确」。
+        // 标签里的两个数必须是**真实边界**按当前精度、按 RC-33 的取整方向
+        // （下界 floor / 上界 ceil）打印出来的串——不是另一套边界。
         let label = curve_bucket_label(row.0, row.1, digits, is_last)
         let want = "[" +
-          fmt_float(row.0, digits) +
+          fmt_scaled(scaled_floor(row.0, digits), digits) +
           ", " +
-          fmt_float(row.1, digits) +
+          fmt_scaled(scaled_ceil(row.1, digits), digits) +
           (if is_last { "]" } else { ")" })
         if label != want {
           fail("标签 \{label} 与真实边界 \{want} 不一致")
         }
         // 样本落在区间内 ⇒ 标签的上下界必须能区分，否则读起来样本不在其中。
-        if fmt_float(row.0, digits) == fmt_float(row.1, digits) {
+        if fmt_scaled(scaled_floor(row.0, digits), digits) ==
+          fmt_scaled(scaled_ceil(row.1, digits), digits) {
           fail(
             "样本 \{s} 落在桶 \{i}，但它的标签看起来是空区间：\{label}",
           )
@@ -135,8 +143,9 @@ test "RC-31b: 标签区间必须真的包含桶里的样本（区分「显示舍
 }
 
 ///|
-test "RC-31c: 桶宽 ≥ 1e-4 天时精度不变（常见日志的标签逐字不变）" {
-  // 10 天间隔 / 10 桶 ⇒ 桶宽 1 天 ⇒ 1 位小数，与修复前完全一致。
+test "RC-31c: 桶宽 ≥ 1e-4 天且桶沿落在格点上时，标签逐字不变" {
+  // 10 天间隔 / 10 桶 ⇒ 桶宽 1 天、桶沿 9.0/10.0 都在 1 位小数的格点上
+  // ⇒ 位数 1，floor/ceil（RC-33）与最近取整给出同一个串。
   let log = @lib.ReviewLog::new()
   log.push(@lib.ReviewEvent::new("c", 1700000000L, 1699999509L, Good, 0.0))
   log.push(@lib.ReviewEvent::new("c", 1700864000L, 1700000000L, Good, 10.0))

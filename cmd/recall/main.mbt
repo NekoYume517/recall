@@ -782,8 +782,10 @@ fn usage_text() -> String {
 ///|
 /// 一个非零桶的标签：`[lo, hi)`，末桶是闭区间 `[lo, hi]`。
 ///
-/// `digits` 必须够大，否则区间会退化成 `[x, x)`——那不是「空区间」，而是
-/// 一条**说谎的标签**：集合语义上空，桶里却有样本（RC-31）。
+/// **取整方向是契约的一部分**（RC-33）：下界向下取整、上界向**上**取整，
+/// 于是打印出来的区间**包含**桶的真实区间。用最近取整（RC-31 那版）会出现
+/// 「两端都往里收」的标签：真桶 `[0.0009, 0.00104]` 打成 `[0.0009, 0.0010]`,
+/// 上界比桶里最大的样本 0.00104 还小 —— 区间不空、也不含样本。
 fn curve_bucket_label(
   lo : Double,
   hi : Double,
@@ -791,16 +793,115 @@ fn curve_bucket_label(
   is_last : Bool,
 ) -> String {
   let close = if is_last { "]" } else { ")" }
-  "[" + fmt_float(lo, digits) + ", " + fmt_float(hi, digits) + close
+  "[" +
+  fmt_scaled(scaled_floor(lo, digits), digits) +
+  ", " +
+  fmt_scaled(scaled_ceil(hi, digits), digits) +
+  close
 }
 
 ///|
-/// 让**每一桶**的上下界都打印得出来所需的（统一）小数位。
+/// 定点刻度 `10^digits`。`digits` 由 `curve_label_digits_max()` 封顶，
+/// 12 位仍在 Double 的整数精确区内。
+fn curve_scale(digits : Int32) -> Double {
+  @math.pow(10.0, digits.to_double())
+}
+
+///|
+/// `x` 按 `digits` 位小数**向下**取整后的定点整数（`floor(x·10^d)`）。
 ///
-/// 起点是调用方按桶宽挑的基数（1/2/3/4 位），再往上抬直到没有桶退化，
-/// 上限 `curve_label_digits_max()`（12 位 ≈ 1e-12 天，远细于任何真实间隔）。
+/// 两个细节：
+/// - **噪声吸附**：桶沿是 `max/n·k` 算出来的，常常落在格点上却带着 1e-16 的
+///   乘法残差（`0.0007*1e5 = 700000.0000000001`）。这种残差是浮点噪声，不是
+///   「真的差一点」，直接 floor 会白丢一格、ceil 会白进一格（标签尾巴上长出
+///   `…001`）。残差 ≤ 1e-6 格时吸附到格点。
+/// - **自校正**：`x*scale` 本身带 ≤0.5 ulp 误差，可能把 399.99999999999994
+///   抬成 400。校正子句与判据用同一个表达式比较，保证不跨格。
+fn scaled_floor(x : Double, digits : Int32) -> Int64 {
+  let s = x * curve_scale(digits)
+  if scaled_on_grid(s) {
+    return @math.round(s).to_int64()
+  }
+  let mut n = @math.floor(s).to_int64()
+  while n.to_double() > s {
+    n = n - 1L
+  }
+  n
+}
+
+///|
+/// `x` 按 `digits` 位小数**向上**取整后的定点整数（`ceil(x·10^d)`）。
+///
+/// 上界必须朝外取整（RC-33）：否则 `[0.0009, 0.00104]` 会被打成
+/// `[0.0009, 0.0010]`——上界比桶里最大的样本还小。
+fn scaled_ceil(x : Double, digits : Int32) -> Int64 {
+  let s = x * curve_scale(digits)
+  if scaled_on_grid(s) {
+    return @math.round(s).to_int64()
+  }
+  let mut n = @math.ceil(s).to_int64()
+  while n.to_double() < s {
+    n = n + 1L
+  }
+  n
+}
+
+///|
+/// 定点刻度值是否实质落在格点上（残差 ≤ 1e-6 格，见 `scaled_floor`）。
+fn scaled_on_grid(s : Double) -> Bool {
+  let n = @math.round(s)
+  let diff = if s > n { s - n } else { n - s }
+  diff <= 1.0e-6
+}
+
+///|
+/// 把定点整数按 `digits` 位小数打印（`1799, 2` → `"17.99"`）。
+fn fmt_scaled(v : Int64, digits : Int32) -> String {
+  let neg = v < 0L
+  let mag = if neg { -v } else { v }
+  let mut scale : Int64 = 1L
+  let mut i = 0
+  while i < digits {
+    scale = scale * 10L
+    i = i + 1
+  }
+  let ip = mag / scale
+  let fp = mag % scale
+  let body = if digits == 0 {
+    ip.to_string()
+  } else {
+    let fs = fp.to_string()
+    let sb = StringBuilder()
+    sb.write_string(ip.to_string())
+    sb.write_string(".")
+    let mut pad = 0
+    while pad < digits - fs.length() {
+      sb.write_string("0")
+      pad = pad + 1
+    }
+    sb.write_string(fs)
+    sb.to_string()
+  }
+  if neg {
+    "-" + body
+  } else {
+    body
+  }
+}
+
+///|
+/// 让**每一桶**的打印区间都说得过去所需的（统一）小数位。
+///
+/// 起点是调用方按桶宽挑的基数（1/2/3/4 位），再往上抬直到下面三条同时成立
+/// （上限 `curve_label_digits_max()`）：
+///
+/// 1. **不退化**：`lo` 与 `hi` 打印成不同的串（`[x, x)` 是空区间记号）；
+/// 2. **不吞邻桶**：相邻两个非空桶的打印区间不得重叠（相接可以——真区间在
+///    桶沿上是同一个数），更不许跨桶重叠；
+/// 3. **不放大**：打印区间的宽度不超过真实桶宽的 1.5 倍。没有这一条，
+///    `[0.0006, 0.0007)` 这种「包含但粗得读不出量级」的标签就合法了。
+///
 /// 全表统一位数而不是逐行变，是为了让标签列能上下对齐、也能横向比较。
-///
 /// 零间隔桶 `(0, 0)` 走 `zero_interval_label`（本来就打印成 `[0.0, 0.0]`），
 /// 不参与抬精度——否则一个 (0,0) 桶会把整表精度无谓地拉满。
 fn curve_label_digits(
@@ -809,20 +910,57 @@ fn curve_label_digits(
 ) -> Int32 {
   let mut digits = base
   while digits < curve_label_digits_max() {
-    let mut degraded = false
-    for row in curve {
-      if !(row.0 == 0.0 && row.1 == 0.0) {
-        if fmt_float(row.0, digits) == fmt_float(row.1, digits) {
-          degraded = true
-        }
-      }
-    }
-    if !degraded {
+    if !curve_labels_degraded(curve, digits) {
       break
     }
     digits = digits + 1
   }
   digits
+}
+
+///|
+/// `digits` 位小数下，这组桶的标签是否还「说不过去」（见
+/// `curve_label_digits` 的三条）。全部用**定点整数**比较，避免同一组边界
+/// 在浮点上比出两种结论。
+///
+/// 相邻两桶的打印区间**允许相接甚至重叠一格**：桶沿是同一个数，`ceil(沿)`
+/// 必然 ≥ `floor(沿)`，而包含性又要求两端朝外取整——重叠是包含性的必然代价，
+/// 指着它判负等于要求「精确」，那得把位数抬到能写完 `17.9890104` 这种边界，
+/// 标签会失控（12 位小数）。所以这里守的是「**非邻桶**不许重叠」。
+fn curve_labels_degraded(
+  curve : Array[(Double, Double, Double)],
+  digits : Int32,
+) -> Bool {
+  let scale = curve_scale(digits)
+  // 非零桶的 [lo, hi] 定点表示与真实宽度。
+  let los : Array[Int64] = []
+  let his : Array[Int64] = []
+  let widths : Array[Double] = []
+  for row in curve {
+    if !(row.0 == 0.0 && row.1 == 0.0) {
+      los.push(scaled_floor(row.0, digits))
+      his.push(scaled_ceil(row.1, digits))
+      widths.push(row.1 - row.0)
+    }
+  }
+  for i in 0..<los.length() {
+    // 1. 不退化：`[x, x)` 是空区间记号，而桶里有样本。
+    if los[i] == his[i] {
+      return true
+    }
+    // 2. 不放大：打印宽度 <= 1.5 × 真实宽度（否则「包含」但粗得读不出量级）。
+    let printed_w = (his[i] - los[i]).to_double() / scale
+    if printed_w > widths[i] * 1.5 {
+      return true
+    }
+    // 3. 不吞邻桶：非邻桶的打印区间不许重叠（相邻只允许在桶沿处叠一格）。
+    for j in (i + 2)..<los.length() {
+      if los[j] < his[i] {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -984,7 +1122,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  768
+  773
 }
 
 ///|
