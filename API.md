@@ -720,12 +720,16 @@ CLI 是显式调用、结果逐字节可复现，秒级到两分钟的等待是�
 
 ```
 卡数     = days × new_per_day                    <= 100000        （内存，启动时）
-扫描量   = new_per_day × days² / 2               <= 250000000     （时间，启动时）
+扫描量   = new_per_day × days × (days−1) / 2     <= 250000000     （时间，启动时）
 工作预算 = Σ_d due_cards                         <= 60000000      （时间，运行时）
 ```
 
 扫描量那一项来自 `simulate_with` **每天两趟全表扫描**（找 due、统计 backlog），
-所以 `Σ_d states(d) ≈ new_per_day·days²/2`。只卡卡数会漏掉它：`--days 5000
+所以判据是逐日扫描量的前缀和 `Σ_{d<days} states(d) = new_per_day·days·(days−1)/2`
+——第 0 天没有到期卡，累加从 0 起。写成 `new_per_day·days²/2` 是它的**上界近似**
+（差 `new_per_day·days/2`，在 `--days 8000 --new-per-day 12` 上是 48000），拿近似
+当判据就会出现「照提示核对永远算不出印出来的数」（第二十二轮 RC-22-3 修的就是
+这个，`cmd/recall/simulate_scan_formula_wbtest.mbt` 锁住）。只卡卡数会漏掉它：`--days 5000
 --new-per-day 20` 与 `--days 100000 --new-per-day 1` **都是 10 万张卡**，
 后者实测 **300 s 零字节输出、进程不退出**（2026-11-13 审计 D1）。实测表
 （`--review-limit 200`，native）：
@@ -742,8 +746,7 @@ CLI 是显式调用、结果逐字节可复现，秒级到两分钟的等待是�
 `--days` 上界（解 `n·d·(d-1)/2 <= 2.5e8`），并代回判定确认通过：
 
 ```
-用法错误: simulate 的扫描量（--new-per-day × --days² ÷ 2，模拟器每天两趟全表扫描）必须 <= 250000000，
-得到 1 × 100000² ÷ 2 = 4999950000（--days 100000，--new-per-day 1）
+用法错误: simulate 的扫描量（--new-per-day × (--days − 1) × --days ÷ 2，第 0 天没有到期卡，逐日扫描量从 0 起累加）必须 <= 250000000，得到 1 × (100000 − 1) × 100000 ÷ 2 = 4999950000（--days 100000，--new-per-day 1）
   建议: 保持 --new-per-day 1 时把 --days 降到 22361 以内（扫描量与 --days 的平方成正比，调 --days 才是最有效的一侧）
 ```
 

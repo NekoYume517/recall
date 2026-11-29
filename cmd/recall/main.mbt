@@ -930,7 +930,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  757
+  759
 }
 
 ///|
@@ -1433,7 +1433,11 @@ fn simulate_scan_limit() -> Int64 {
 ///
 /// `simulate_with` 每天做两趟全表扫描（找 due、统计 backlog），于是
 ///
-///     Σ_{d<days} states(d) ≈ new_per_day · days² / 2
+///     Σ_{d<days} states(d) = new_per_day · days · (days−1) / 2
+///
+/// （第 0 天没有到期卡，所以是前缀和 `0 + n + 2n + … + (d−1)n`；常见的
+/// `n·days²/2` 只是它的上界近似，差 `n·days/2`——RC-22-3 修的就是把近似
+/// 当判据写在提示里的那份文案。）
 ///
 /// 与卡数 `days × new_per_day` 是两个形状：卡数相同的配置，扫描量可以差
 /// 上万倍（`--days 1 --new-per-day 100000` 是 0，`--days 100000
