@@ -511,36 +511,30 @@ pub(all) struct Comparison {
 pub fn compare(log : ReviewLog, a : Scheduler, b : Scheduler) -> Comparison
 ```
 
-### 4.1 计划值（`scheduled`）的口径与它的已知盲区（第二十二轮 RC-22-4）
+### 4.1 计划值（`scheduled`）的口径与已知盲区
 
 三个偏差指标（`interval_error_days` / `signed_interval_error_days` /
-`late_review_ratio`）都取同一批样本，**计划值来自日志**：
+`late_review_ratio`）取同一批样本，**计划值来自日志**：
 
 ```
 scheduled = (due_at − 上一条事件的 reviewed_at) / 86400   首条事件无前驱，
-                                                           沿用调度器初始 interval_days
+                                                          沿用调度器初始 interval_days
 ```
 
-RC-19-2 定的就是这条（此前实现取调度器自己算出的理想间隔，`due_at` 一个字节
-都不参与）。三条**已签字**的边界，测试在
-`src/replay_negative_plan_clamp_documented_test.mbt`：
+三条**已签字**的边界（测试：`src/replay_negative_plan_clamp_documented_test.mbt`）：
 
-1. **计划值晚于上次复习** ⇒ 读数对它敏感，方向可读：计划比实际晚 4 天
-   ⇒ `signed = −4`（提前 4 天）。这是 RC-19-2 的守卫。
-2. **计划值早于上次复习**（`due_at < 上一条 reviewed_at`）⇒ `scheduled` 按 0
-   处理。该样本的偏差于是变成 `actual − 0 = actual`，即被记成**整段逾期**，
-   而不是「提前 N 天」。实测：`elapsed_days = 4`、`due_at = 上次复习 + 1 天`
-   （计划值 −3 天）→ `signed = +3`、`late_ratio = 1.0`，而用户实际行为是
-   **提前 3 天**。**方向与幅度都错**，这是本指标目前最大的已知盲区。
-3. **计划值正好等于上次复习**（计划值 0）⇒ `scheduled = 0`，该样本
-   **整个不计入**（`scheduled > 0` 才收样本），读数保持 0。
+1. **计划值晚于上次复习** ⇒ 读数对它敏感、方向可读：计划比实际晚 4 天
+   ⇒ `signed = −4`（提前 4 天）。
+2. **`due_at` 不晚于上次复习**（计划值 ≤ 0）⇒ **该样本整个不计入**，三个读数对它
+   无意见。采样门槛是 `scheduled > 0`；实测 `due_at = 上次复习 − 3 天`、
+   `elapsed = 4` ⇒ 三个读数全 0、样本数 0。这是**合法输入**，语义就是「无意见」，
+   不折算成「提前 N 天」：`due_at` 是调度器上一次给的到期时刻，日志里没有
+   「原计划多久」这个量（首条事件同理），折成负偏差就是在造数据。
+3. **计划值正好等于上次复习**（计划值 0）⇒ 与第 2 条同一条路，样本不计入。
 
-第 2、3 条是**行为**，不是 bug 报告：日志里 `due_at` 早于上次复习是否合法、
-以及它该记「提前 N 天」还是「当天到期」，属于产品判断，本轮不改语义。
-把 `due_at` 早于上次复习 4 天与正好等于上次复习，在 CLI 上得到**逐字节相同**
-的输出——这一点也写进了断言，免得下一轮把它误判成 RC-19-2 复发。
-`footnote`：要区分这两者，唯一办法是消费方自己拿原始日志算
-`days_between(prev.reviewed_at, ev.due_at)`；重放结果里没有这个量。
+`footnote`：要区分「提前复习」与「准时复习」，消费方自己拿原始日志算
+`days_between(prev.reviewed_at, ev.due_at)` —— 重放结果里没有这个量。
+`ReviewEvent::new` 只夹 `elapsed_days`，`due_at` 原样进出。
 
 ## 5. 模拟器 `src/simulate.mbt`
 
@@ -1074,7 +1068,6 @@ recall replay --log bad.jsonl --json > out.json   # out.json = "数据错误: �
 都是可依赖的，ANSI 序列也不会改写终端。三个输出出口各有守卫：`--json` 走
 `Json::string`、`--anki` 走 CSV 引号规则、控制台表格走 `cell_text`
 （`cmd/recall/table_cell_escape_wbtest.mbt` 锁定）。
-
 
 `--json` / `--anki` 是布尔参数，**显式 `false` 生效**：`--json=false` / `--json=0`
 关掉 JSON（打印表格），`--json` / `--json=` / `--json=true` 开启（2026-11-17 审计）。

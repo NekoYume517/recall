@@ -7,7 +7,7 @@
 ```bash
 curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
 export PATH="$HOME/.moon/bin:$PATH"
-moon version   # 期望 0.1.20261012 或更新
+moon version   # 需要 1.0：moon 0.1.20261126 / moonc v1.0.0-rc1
 ```
 
 Windows：
@@ -22,37 +22,14 @@ moon version
 
 ```bash
 moon check
-moon test      # 749 个测试
+moon test      # 753 个测试
 moon build --target wasm
 ```
 
-预期：`Total tests: 749, passed: 749, failed: 0.`
+预期：`Total tests: 753, passed: 753, failed: 0.`
 
-> 这一行是**硬编码的期望值**：每加一条测试都要跟着改（2026-11-13 审计时它还停在
-> 482，比当时的 510 少 28 条——照着 DEMO 逐字比对会误判成回归；同日的追加轮补了
-> `simulate` 的运行时预算用例，改到 530；2026-11-16 改到 552；2026-11-17 第十二轮
-> 补 41 条，改到 **593**：`advice` 探测的运行时工作预算 6、`stats` 均值溢出与 JSON
-> 非有限守卫 8、`advice` 建议的「上限档 + 快速档」5、裸 token 报错 5、FSRS 数值面
-> 同族守卫 4、`simulate` 新卡口径 3、`Leitner` 盒数单一来源 4、权重难度分辨率 2、
-> 布尔参数显式 false 4）；同日的第十三轮再补 16 条，改到 **609**：`Leitner` 空间隔表
-> 不再越界 panic 5、`to_jsonl` 的非有限 `elapsed_days` 落 0 4、FSRS `rating` 定义域
-> （`next_difficulty` / `success_chain`）4、CLI 的 `--` 裸 token 3）。2026-11-19
-> 再补 9 条，改到 **618**：FSRS `step` 的 rating 夹取 2、负 `elapsed_days` 写出口 2、
-> CLI `--=value` 空参数名 3、超 JSON 精确整数域的 `grade_raw` 写出口 2。
-> 2026-11-20 再补 6 条，改到 **624**：stats 非有限显式间隔回推 2、
-> 三调度器复习计数上限 4。2026-11-21 日常维护再补 12 条，改到 **636**：
-> replay 非有限显式间隔 2、advice `desired_retention` 3（含四入口逐卡到期日
-> 矩阵 1）、SM-2 `reps` 饱和分支 1、`--days 0` 库层 2 + CLI 2、
-> `retention_curve` O(1) 归桶边界 2。
-> 2026-11-27 第十九轮改到 **691**（+22）；2026-11-28 第二十轮改到 **708**（+17）：
-> advice 成本守卫改成机器无关的单元预算 4、跨算法字段语义 4、开关吞裸 token 2、
-> 同刻事件行序边界 2、帮助文案与实现同源 3，另加 2 条辅助断言；2026-11-29 追加
-> **716**（+8）：同刻事件的用户可见面（stderr 诊断 + `--json` 机读字段）。
-> 2026-11-29 第二十一轮改到 **733**（+17）：`--help` 数字全部改为实现常量渲染 3、
-> `stats` 跨算法字段归类穷举 5、`stats` 跨三次重放逐字恒等 1、
-> JSONL 畸形输入矩阵（含「坏行不得静默接受」）8。
-> 2026-11-29 同日裁决追加 **738**（+5）：JSONL 两条「静默接受」行为文档化+断言 3、
-> `phase` / `reps` 的「必须异」构造各 1、白名单逐项复核注释（无新增用例）。
+> `Total tests` 是**硬编码的期望值**，由 `cmd/recall/docs_test_count_wbtest.mbt` 锁住：
+> 它数源码树里 `test "` 的真实条数并与本行比对，漏改会红。逐轮的计数变化见 `../../HANDOVER.md`。
 
 ## 二、核心产出：积压预测
 

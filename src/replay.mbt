@@ -111,8 +111,20 @@ pub fn[T : Scheduler] replay_with(log : ReviewLog, s : T) -> ReplayResult {
       // （实测恒等 2.00 天）。而结构体注释与 API.md 写的都是「上次调度给出的
       // 间隔」，读者理解成 `due_at` 才是自然的。
       //
-      // 新口径：`scheduled = (due_at − 上一条 reviewed_at) / 86400`，负数按 0
-      // 处理（`due_at` 早于上次复习 = 计划已过期，等价于"当天就该复习了"）。
+      // 新口径：`scheduled = (due_at − 上一条 reviewed_at) / 86400`。
+      // **`due_at` 不晚于上次复习（planned <= 0）⇒ 该样本整个不计入**，而不是
+      // 「按 0 记成整段逾期」。
+      //
+      // 2026-11-29 变异实测（§33.5 第 1 条），把机制归属搞清楚了：
+      //   * 下面这个 `if planned > 0` 夹取**在本函数里是冗余的** —— 全部删掉
+      //     （让负的 planned 直接进 `scheduled`），754 条测试一条都不红。因为
+      //     采样的门槛是 `scheduled > 0`，负值照样过不去。
+      //   * 真正决定语义的是**那道门槛**：把 `scheduled > 0.0` 改成 `>= 0.0`，
+      //     负计划事件就以 diff = actual 计入，RC-22-4b/4c/4e 立刻三条红。
+      // 所以判据挂在门槛上；夹取只当防御留着（将来若有人改门槛，负值也别
+      // 溜进 `scheduled`）。
+      // 实测数据：due_at = 上次复习 − 3 天、elapsed = 4 ⇒ 三个读数全 0、样本 0。
+      // API.md §2 此前写的 `signed = +3`、「记成整段逾期」是错的，从未发生过。
       // 首条事件没有前驱，只能用调度器初始化状态（日志里没有更早的计划值）。
       let scheduled = if has_prev {
         let planned = days_between(prev_reviewed, ev.due_at)
@@ -124,9 +136,11 @@ pub fn[T : Scheduler] replay_with(log : ReviewLog, s : T) -> ReplayResult {
       } else {
         state.interval_days
       }
-      // ⚠️ 这里必须**自己记录**上一条事件的时间戳：`ReviewEvent::new` 会把
-      // 间隔 < 1 天的 `due_at` 夹到 `reviewed_at`（等价「当天到期」），因此
-      // `prev_reviewed` 只能来自日志原文，不能用夹取后的计划值。
+      // ⚠️ 这里必须**自己记录**上一条事件的时间戳：`prev_reviewed` 要的是
+      // 日志原文里的 `reviewed_at`，不能用重放状态的 `last_review` 之类可能
+      // 被调度器改写过的值。（此前这里的注释说 `ReviewEvent::new` 会把
+      // `due_at` 夹到 `reviewed_at` —— 那是错的：它只夹 `elapsed_days`，
+      // `due_at` 原样进出。见 log.mbt。）
       state = s.review(state, ev.grade, ev.reviewed_at)
       // 实际间隔：优先用日志里**有限且 > 0** 的 elapsed_days（那是当时真实
       // 测量的值）；否则按同卡前驱时间戳回推。
