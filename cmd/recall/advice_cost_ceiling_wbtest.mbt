@@ -6,7 +6,7 @@
 //   (a) 原上限 2.5e9 —— 注释写着「上限档 ≈ 三十秒量级」，实测同一档 **704 s**：
 //       `advice --days 99 --review-limit 500` 跑 12 分钟才返回 505 B。守卫允准
 //       一个 12 分钟的档，等于守卫形同虚设。
-//   (b) 一轮修过头 —— 上限收到 3e8，`--days 99 --review-limit 500` 被拒了，
+//   (b) 一轮修过头（历史）—— 上限收到 3e8，`--days 99 --review-limit 500` 被拒了，
 //       但**默认调用** `advice`（days 90 / review-limit 200，3.27e8）也被拒：
 //
 //           $ recall advice

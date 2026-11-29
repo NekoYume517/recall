@@ -74,9 +74,9 @@ test "advice hint: 成本百分比封顶在 100，饱和成本不会绕成负数
   // 100000/100000 的成本饱和到 Int64.MAX ⇒ 百分比按 100 处理。
   inspect(advice_cost_percent(100000, 100000), content="100")
   inspect(advice_cost_units(100000, 100000), content="9223372036854775807")
-  // 常规值：90/200 = 3.27e8 / 3e8 → 100%（第十九轮 RC-19-4 把上限降到 3e8，
-  // 这一档正好压在上限上，实测 18.7 s）。
+  // 常规值：90/200 = 3.27e8 / 3.4e8 = 96%（默认档，放行；中间那一版上限把它
+  // 自己也拒了，经 Lead 裁决回调，见 `docs/implementation.md` §14）。
   inspect(advice_cost_percent(90, 200), content="96")
-  // 更轻的一档：60/200 = 1.45e8 / 3e8 = 48%
+  // 更轻的一档：60/200 = 1.45e8 / 3.4e8 = 42%
   inspect(advice_cost_percent(60, 200), content="42")
 }
