@@ -778,6 +778,60 @@ fn usage_text() -> String {
 /// `(0, 0)` 不再只出现在「全部样本都是零间隔」的场景——混入正间隔样本时
 /// 它照样是单独一档。此时说「全部为零间隔」就是在说谎（曲线明明还画着
 /// `[15, 20]`），必须改成只描述这一档。
+
+///|
+/// 一个非零桶的标签：`[lo, hi)`，末桶是闭区间 `[lo, hi]`。
+///
+/// `digits` 必须够大，否则区间会退化成 `[x, x)`——那不是「空区间」，而是
+/// 一条**说谎的标签**：集合语义上空，桶里却有样本（RC-31）。
+fn curve_bucket_label(
+  lo : Double,
+  hi : Double,
+  digits : Int32,
+  is_last : Bool,
+) -> String {
+  let close = if is_last { "]" } else { ")" }
+  "[" + fmt_float(lo, digits) + ", " + fmt_float(hi, digits) + close
+}
+
+///|
+/// 让**每一桶**的上下界都打印得出来所需的（统一）小数位。
+///
+/// 起点是调用方按桶宽挑的基数（1/2/3/4 位），再往上抬直到没有桶退化，
+/// 上限 `curve_label_digits_max()`（12 位 ≈ 1e-12 天，远细于任何真实间隔）。
+/// 全表统一位数而不是逐行变，是为了让标签列能上下对齐、也能横向比较。
+///
+/// 零间隔桶 `(0, 0)` 走 `zero_interval_label`（本来就打印成 `[0.0, 0.0]`），
+/// 不参与抬精度——否则一个 (0,0) 桶会把整表精度无谓地拉满。
+fn curve_label_digits(
+  curve : Array[(Double, Double, Double)],
+  base : Int32,
+) -> Int32 {
+  let mut digits = base
+  while digits < curve_label_digits_max() {
+    let mut degraded = false
+    for row in curve {
+      if !(row.0 == 0.0 && row.1 == 0.0) {
+        if fmt_float(row.0, digits) == fmt_float(row.1, digits) {
+          degraded = true
+        }
+      }
+    }
+    if !degraded {
+      break
+    }
+    digits = digits + 1
+  }
+  digits
+}
+
+///|
+/// 标签精度的上限（位）。12 位小数 ≈ 0.09 µs，细于任何日历能表达的间隔。
+fn curve_label_digits_max() -> Int32 {
+  12
+}
+
+///|
 fn zero_interval_label(
   row : (Double, Double, Double),
   only_zero : Bool,
@@ -930,7 +984,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  762
+  765
 }
 
 ///|
@@ -2489,8 +2543,13 @@ fn cmd_curve(args : Args) -> Int32 {
   }
   // 标签精度跟着桶宽走：桶宽 < 1 天时 1 位小数会把 [x, x+w) 打印成
   // 同一个数（如 10000 桶时每桶只有 0.018 天），看起来像标签写错。
+  //
+  // RC-31（2026-11-29 外部复审）：这个启发式本身不够——桶宽 **< 1e-4 天**
+  // （8.6 秒）时 4 位小数仍会把上下界舍成同一串，于是含样本的桶被打成
+  // `[0.0007, 0.0007)`：集合语义上是**空集**，桶里却有元素。所以基数之上
+  // 再按「每一桶的 lo/hi 必须打印得出来」抬精度，见 `curve_label_digits`。
   let width0 = curve[0].1 - curve[0].0
-  let digits = if width0 >= 1.0 {
+  let base_digits : Int32 = if width0 >= 1.0 {
     1
   } else if width0 >= 0.1 {
     2
@@ -2499,6 +2558,7 @@ fn cmd_curve(args : Args) -> Int32 {
   } else {
     4
   }
+  let digits = curve_label_digits(curve, base_digits)
   let labels : Array[String] = []
   // 「全部样本都是零间隔」⇔ 曲线只有 (0,0) 这一行（max_elapsed==0 分支，
   // 或全部样本恰好为零间隔）。混入任何正间隔样本，curve 就会多出别的行。
@@ -2512,10 +2572,8 @@ fn cmd_curve(args : Args) -> Int32 {
       // 等于最大间隔的样本落在最后一桶（count_curve 用 <= 上界），标签
       // 却打 `)` 会宣称最大值不在桶内，与样本归属自相矛盾。API.md §6
       // 与 DEMO §6 正文也都写明「最后一桶闭区间」。
-      let close = if i + 1 == curve.length() { "]" } else { ")" }
-      labels.push(
-        "[" + fmt_float(row.0, digits) + ", " + fmt_float(row.1, digits) + close,
-      )
+      let is_last = i + 1 == curve.length()
+      labels.push(curve_bucket_label(row.0, row.1, digits, is_last))
     }
   }
   let mut label_width = 16
