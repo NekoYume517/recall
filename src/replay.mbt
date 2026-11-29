@@ -124,7 +124,7 @@ pub fn[T : Scheduler] replay_with(log : ReviewLog, s : T) -> ReplayResult {
       // 所以判据挂在门槛上；夹取只当防御留着（将来若有人改门槛，负值也别
       // 溜进 `scheduled`）。
       // 实测数据：due_at = 上次复习 − 3 天、elapsed = 4 ⇒ 三个读数全 0、样本 0。
-      // API.md §2 此前写的 `signed = +3`、「记成整段逾期」是错的，从未发生过。
+      // API.md §4.1 此前写的 `signed = +3`、「记成整段逾期」是错的，从未发生过。
       // 首条事件没有前驱，只能用调度器初始化状态（日志里没有更早的计划值）。
       let scheduled = if has_prev {
         let planned = days_between(prev_reviewed, ev.due_at)
@@ -146,7 +146,7 @@ pub fn[T : Scheduler] replay_with(log : ReviewLog, s : T) -> ReplayResult {
       // 测量的值）；否则按同卡前驱时间戳回推。
       //
       // 判据与 `stats.review_interval`、`ReviewEvent::new` 的写出口（`0`）
-      // 以及 API.md §2 的全局口径逐字一致：`+Infinity` 不进入均值。
+      // 以及 API.md §6 的全局口径逐字一致：`+Infinity` 不进入均值。
       // 修复前这里只判 `> 0.0`，`ReviewEvent::new(..., +Infinity)` 会被当成
       // 样本 → `diff = Infinity - scheduled = Infinity`，再叠一条有限样本时
       // 增量均值执行 `Infinity - Infinity` **变 NaN**；同一日志落盘（写 0）
