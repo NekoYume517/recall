@@ -984,7 +984,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  765
+  768
 }
 
 ///|
@@ -1813,6 +1813,35 @@ fn rc20_same_ts_messages(log : @lib.ReviewLog) -> Array[String] {
 }
 
 ///|
+/// RC-32：`curve` 的同刻提示——同卡同刻事件的**文件行序**会改变哪些事件计入样本。
+///
+/// `retention_curve` 的样本来自 `review_interval(ev, prev)`：
+///   - 同卡**首条** `elapsed_days == 0` 没有前驱 ⇒ 不计入；
+///   - 紧随其后的同刻事件 `elapsed_days == 0` 有前驱 ⇒ 计入零间隔桶。
+///
+/// 于是同一份内容、只把两条同刻事件在文件里换个顺序，「哪一条的 grade 被计入」
+/// 就变了。实测（`cmd/recall/curve_order_sensitivity_wbtest.mbt` 锁定）：
+///
+///   ```
+///   Again 在前 -> 零间隔桶 100.00%，探针判词「曲线单调不增，符合遗忘规律」
+///   Good  在前 -> 零间隔桶   0.00%，探针判词「曲线出现回升」
+///   ```
+///
+/// 保持率与**单调性判词**整个翻转，而 `curve` 原本一个字都不说。所以只要日志
+/// 里有同刻组，就在 stderr 给一条诊断（stdout 的表格一个字节不动）。
+fn rc32_curve_order_hints(log : @lib.ReviewLog) -> Array[String] {
+  let groups = rc20_same_ts_messages(log)
+  if groups.length() == 0 {
+    return []
+  }
+  [
+    "提示: " +
+    groups.length().to_string() +
+    " 张卡有同刻事件——同卡、同一秒的多条事件由文件行序决定先后，换序会改变「哪一条计入样本」（同卡首条零间隔没有前驱、不计入；同刻重复的零间隔有前驱、计入），因此本曲线的保持率与单调性判词可能随行序改变。口径见 API.md §6。",
+  ]
+}
+
+///|
 fn cmd_replay(args : Args) -> Int32 {
   let path = args.get("log", "")
   if path.length() == 0 {
@@ -2522,6 +2551,12 @@ fn cmd_curve(args : Args) -> Int32 {
   let log = match load_log(path) {
     Some(v) => v
     None => return 1
+  }
+  // RC-32：同卡同刻事件的先后由文件行序决定，而曲线样本取自
+  // `review_interval(ev, prev)`——换序会改变「哪一条计入样本」，保持率与
+  // 单调性判词可以整个翻转。只在真有同刻组时提示一句，正常日志不加噪。
+  for msg in rc32_curve_order_hints(log) {
+    diag(msg)
   }
   let curve = @lib.retention_curve(log, buckets)
   emit("保持率曲线: " + path + "（" + buckets.to_string() + " 桶）")

@@ -1006,6 +1006,12 @@ RC-22-1）：`[0, 0]` 这一行只包含那些零间隔样本，其 `retention_r
 一路抬到没有桶退化为止（上限 12 位，见 `docs/implementation.md` §11）。
 经验保持率受有限样本影响，不保证单调。
 
+**样本归属取决于「同卡的前一条事件」**（RC-32）：样本是
+`review_interval(ev, prev)` 的结果——同卡首条 `elapsed_days == 0` 没有前驱、不计入，
+同刻重复的零间隔有前驱、计入零间隔桶。因此**同一张卡、同一秒的多条事件换个文件
+行序，保持率与单调性会变**（§8 有实测与 `curve` 的提示出口）。跨卡交错仍然无关
+（先 `by_card` 分组）。
+
 `overall_stats(rows)` 接收 `compute_stats` 生成的卡片统计。`mean_interval`
 是有间隔样本的卡片均值的等权平均，判据为 `reviews > 1 || mean_interval > 0`：
 首条显式正间隔会计入，首次零间隔无样本会排除，同刻重复复习的有效零样本会
@@ -1064,14 +1070,17 @@ recall curve    --log <file.jsonl> --buckets 10
 stderr**——用法错误、数据错误、量级守卫的拒绝理由、预算中止、`⚠` 解读提示、
 「提示: …」这类夹取告知。
 
+`curve` 的同刻提示（RC-32）就走这一道：日志里有同卡同刻组时，stderr 多一行
+「提示: N 张卡有同刻事件——…换序会改变「哪一条计入样本」…，本曲线的保持率与
+单调性判词可能随行序改变」，而 stdout 的表格逐字节不变（无同刻时不输出）。
+
 ```powershell
 # 修前（错）：诊断写在 stdout，坏日志让 out.json 变成一行中文
 recall replay --log bad.jsonl --json > out.json   # out.json = "数据错误: 第 2 行…"
 # 修后（对）：out.json 一个字节都没有，诊断在 stderr，退出码 1
 ```
 
-入口是 `main.mbt` 的 `emit`（stdout）/ `diag`（stderr）两个函数，接收端用
-`Ref` 暴露（`stdout_sink` / `stderr_sink`），白盒测试替换它们来断言分流，
+入口是 `main.mbt` 的 `emit`（stdout）/ `diag`（stderr）两个函数，接收端用`Ref` 暴露（`stdout_sink` / `stderr_sink`），白盒测试替换它们来断言分流，
 见 `cmd/recall/cli_stream_split_wbtest.mbt`。
 
 **控制台表格净化（第十七轮审计 F2）**：卡号来自日志，是**不可信数据**。
@@ -1110,7 +1119,21 @@ CLI 侧合法），而 `advice --days 0` 必须拒绝——`days` 出现在它�
   - 同一卡片，Good 的间隔 ≥ Hard 的间隔
   - 间隔随 reps 单调不减
   - EF 永不低于 1.3
-  - retention_curve 不受跨卡交错与文件行序影响，保持率在 [0,1]
+  - retention_curve 的**跨卡交错**不影响结果（曲线先 `by_card` 分组、按 card_id
+    升序独立累计），保持率在 [0,1]，且**不受文件里卡片之间的交错顺序影响**
+  - **但「文件行序」不是无条件无关的**（RC-32，2026-11-29 外部复审）：同一张卡、
+    同一秒的**多条事件**换个顺序，保持率与单调性判词会变。样本取自
+    `review_interval(ev, prev)`——同卡首条 `elapsed_days == 0` 没有前驱、**不计入**，
+    紧随其后的同刻事件有前驱、**计入**零间隔桶，于是「哪一条的 grade 被计入」由
+    行序决定。实测（`cmd/recall/curve_order_sensitivity_wbtest.mbt` 锁定）：
+
+    ```
+    [Again@t0, Good@t0,  Good@t0+1d]  ->  零间隔桶 100.00%，判词「曲线单调不增」
+    [Good@t0,  Again@t0, Good@t0+1d]  ->  零间隔桶   0.00%，判词「曲线出现回升」
+    ```
+
+    `curve` 因此在检测到同卡同刻组时向 stderr 输出一条提示（stdout 的表格与
+    逐字节输出不受影响），说明该敏感性；没有同刻组时不输出。
 - 重放确定性：同一日志跑两次结果完全一致
 - **重放确定性的边界：同刻多条事件与文件行序**（第二十轮 RC-20-3，2026-11-28）
 
