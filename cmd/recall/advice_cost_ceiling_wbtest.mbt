@@ -16,7 +16,7 @@
 //       不带参数的 advice 是文档里最常见的用法，让默认调用 exit 2 再让人手动
 //       降天数，是把守卫做反了（Lead 裁决 2026-11-27）。
 //
-// 现在（3.4e8）的实测表（`docs/implementation.md` §13 同表，`percent` 为上限占比）：
+// 现在（3.4e8）的实测表（`docs/implementation.md` §14 同表，`percent` 为上限占比）：
 //
 //     --days 12  --rl 200   5.82e6   0.32 s
 //     --days 30  --rl 200   3.64e7   1.20 s

@@ -11,7 +11,7 @@
 //   同一秒的两条不同事件换个文件行序，终态会变（`by_card` 的相等分支返回 -1 让
 //   比较器自相矛盾；缺 elapsed_days 的事件又靠「上一条」回推）。同刻先后的业务
 //   含义在日志里没有字段可依据，所以本轮**不修语义**，只把边界写成可执行断言
-//   （src/replay_tie_order_boundary_test.mbt）并记进 API.md §17 的确定性条款。
+//   （src/replay_tie_order_boundary_test.mbt）并记进 API.md §8 的确定性条款。
 // - 泛型 `replay_with` 承载所有具体调度器；`replay` 只是 `AnyScheduler`
 //   的运行期分发入口（MoonBit 没有 trait object，见 CONTRACT-FIX 方案 B）。
 

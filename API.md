@@ -489,7 +489,7 @@ pub(all) struct ReplayResult {
   /// **有同刻事件的卡片数**（同一 card 内至少两条 `reviewed_at` 相等）。
   /// 同刻事件的先后由文件行序决定，换序可能改变摘要——CLI 会把它同时发到
   /// stderr（人读诊断）与 `--json` 的 `same_timestamp_groups`（机读字段，
-  /// 为 0 时不写该键）。见 §17「重放确定性的边界」。
+  /// 为 0 时不写该键）。边界见 §8「重放确定性的边界」。
   same_timestamp_groups : Int
 }
 

@@ -930,7 +930,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  759
+  760
 }
 
 ///|
@@ -1204,7 +1204,7 @@ fn int64_sqrt_floor(x : Int64) -> Int64 {
 /// 86」——把守卫做反了。所以上限必须 ≥ 3.27e8。
 ///
 /// **上界 = 上限档的实测耗时必须有界。** 本机实测表（native release、独立进程、
-/// `Stopwatch`；`docs/implementation.md` §13 同表）：
+/// `Stopwatch`；`docs/implementation.md` §14 同表）：
 ///
 /// | 配置（`--review-limit 200`） | 工作单元 | 占上限 | 实测 |
 /// |---|---|---|---|
