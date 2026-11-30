@@ -138,15 +138,12 @@ pub fn sm2_next_interval(
 ) -> Double {
   let raw = if !sm2_is_correct(grade) {
     1.0
+  } else if repetitions == 0 {
+    1.0
+  } else if repetitions == 1 {
+    6.0
   } else {
-    let n = repetitions + 1
-    if n == 1 {
-      1.0
-    } else if n == 2 {
-      6.0
-    } else {
-      @math.round(prev_interval * ease)
-    }
+    @math.round(prev_interval * ease)
   }
   // 下限 1 天（间隔不能是 0 或负数），上限 100 年（防几何爆炸）
   if raw.is_nan() || raw < 1.0 {

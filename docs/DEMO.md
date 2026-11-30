@@ -22,11 +22,11 @@ moon version
 
 ```bash
 moon check
-moon test      # 775 个测试
+moon test # 776 个测试
 moon build --target wasm
 ```
 
-预期：`Total tests: 775, passed: 775, failed: 0.`
+预期：`Total tests: 776, passed: 776, failed: 0.`
 
 > `Total tests` 是**硬编码的期望值**，由 `cmd/recall/docs_test_count_wbtest.mbt` 锁住：
 > 它数源码树里 `test "` 的真实条数并与本行比对，漏改会红。逐轮的计数变化见 `../../HANDOVER.md`。
