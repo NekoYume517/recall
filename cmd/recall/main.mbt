@@ -54,8 +54,68 @@ fn emit(msg : String) -> Unit {
 ///|
 /// 诊断输出（stderr）：用法错误、数据错误、守卫拒绝、预算中止、提示。
 fn diag(msg : String) -> Unit {
-  let sink = stderr_sink.val
-  sink(msg)
+  if diag_enabled.val {
+    let sink = stderr_sink.val
+    sink(msg)
+  }
+}
+
+///|
+/// 后端有没有**独立的 stderr**。
+///
+/// wasm-gc 没有：core 的 `console.mbt` 写着 `eprintln` “Currently not supported
+/// on Wasm-gc backend, will fallback to standard output”。本工具的主用法是
+///
+///     recall replay --log x.jsonl --scheduler fsrs --json > out.json
+///
+/// 同刻事件提示走 `diag`，在 wasm-gc 上就落进 `out.json` 中间：文件不再是
+/// 一个 JSON 文档，退出码却仍是 0（2026-12-01 复现）。
+#cfg(target="wasm-gc")
+fn backend_has_stderr() -> Bool {
+  false
+}
+
+///|
+#cfg(not(target="wasm-gc"))
+fn backend_has_stderr() -> Bool {
+  true
+}
+
+///|
+/// 一条诊断该不该真的写出去：后端分不开两条流、且这条命令在写机读正文时，
+/// 宁可丢掉提示也不让正文变形。
+fn should_emit_diag(has_stderr : Bool, machine_output : Bool) -> Bool {
+  has_stderr || !machine_output
+}
+
+///|
+/// 诊断总闸，`main` 在分发子命令前按上面的判据设定。
+let diag_enabled : Ref[Bool] = { val: true, }
+
+///|
+/// `--name` / `--name=value` 的生效值（与 `Args` 的解析口径一致：
+/// 纯 flag 与 `--name=` 算开，显式 `false`/`0` 算关）。
+fn arg_flag_on(args : Array[String], name : String) -> Bool {
+  let bare = "--" + name
+  let eq_form = "--" + name + "="
+  let mut on = false
+  for a in args {
+    if a == bare {
+      on = true
+    } else if a.has_prefix(eq_form) {
+      let value = a[eq_form.length():a.length()].to_owned()
+      on = !(value == "false" || value == "0")
+    }
+  }
+  on
+}
+
+///|
+/// 这条命令行是不是在写机读正文：`replay --json`（JSON 文档）与
+/// `--anki`（TSV，每行一条记录）都算。其余输出（表格、摘要、用法）是给人
+/// 读的，丢诊断只会少信息。
+fn machine_output_from_args(args : Array[String]) -> Bool {
+  arg_flag_on(args, "json") || arg_flag_on(args, "anki")
 }
 
 // ---------------------------------------------------------------------------
@@ -780,12 +840,34 @@ fn usage_text() -> String {
 /// `[15, 20]`），必须改成只描述这一档。
 
 ///|
+/// 定点标签的安全上界（Int64 之内，留出进位余量）。
+fn curve_fixed_limit() -> Double {
+  9.0e18
+}
+
+///|
+/// 这个量级用定点 `digits` 位小数**装不下**吗？
+///
+/// `elapsed_days` 是任意有限 Double（1e300 也合法）。定点换算走 Int64，
+/// 越界后会饱和；`scaled_ceil` 的自校正循环在饱和值上永远等不到 `n >= s`，
+/// 于是 `curve` 在 1e300 这种输入上**挂死**（2026-12-01 实测：1e300 + 4 桶
+/// 30 s 不返回），循环退出后打出的上界也会小于桶里的样本。所以量级越界的
+/// 桶改用 Double 的字符串化（指数形式）打标签，既终止也诚实。
+fn curve_exceeds_fixed(x : Double, digits : Int32) -> Bool {
+  let mag = if x < 0.0 { -x } else { x }
+  mag * curve_scale(digits) > curve_fixed_limit()
+}
+
+///|
 /// 一个非零桶的标签：`[lo, hi)`，末桶是闭区间 `[lo, hi]`。
 ///
 /// **取整方向是契约的一部分**（RC-33）：下界向下取整、上界向**上**取整，
 /// 于是打印出来的区间**包含**桶的真实区间。用最近取整（RC-31 那版）会出现
 /// 「两端都往里收」的标签：真桶 `[0.0009, 0.00104]` 打成 `[0.0009, 0.0010]`,
 /// 上界比桶里最大的样本 0.00104 还小 —— 区间不空、也不含样本。
+///
+/// 量级超出 Int64 定点范围的一端（1e300 这类）退回 Double 字符串化：
+/// `to_string` 是最短往返表示，值就是原值，包含性不受影响。
 fn curve_bucket_label(
   lo : Double,
   hi : Double,
@@ -793,11 +875,17 @@ fn curve_bucket_label(
   is_last : Bool,
 ) -> String {
   let close = if is_last { "]" } else { ")" }
-  "[" +
-  fmt_scaled(scaled_floor(lo, digits), digits) +
-  ", " +
-  fmt_scaled(scaled_ceil(hi, digits), digits) +
-  close
+  let lo_text = if curve_exceeds_fixed(lo, digits) {
+    lo.to_string()
+  } else {
+    fmt_scaled(scaled_floor(lo, digits), digits)
+  }
+  let hi_text = if curve_exceeds_fixed(hi, digits) {
+    hi.to_string()
+  } else {
+    fmt_scaled(scaled_ceil(hi, digits), digits)
+  }
+  "[" + lo_text + ", " + hi_text + close
 }
 
 ///|
@@ -819,6 +907,13 @@ fn curve_scale(digits : Int32) -> Double {
 ///   抬成 400。校正子句与判据用同一个表达式比较，保证不跨格。
 fn scaled_floor(x : Double, digits : Int32) -> Int64 {
   let s = x * curve_scale(digits)
+  // 超出 Int64 定点范围：饱和返回，绝不让下面“往回收”的循环在饱和值上空转。
+  if s >= curve_fixed_limit() {
+    return 9223372036854775807L
+  }
+  if s <= -curve_fixed_limit() {
+    return -9223372036854775807L - 1L
+  }
   if scaled_on_grid(s) {
     return @math.round(s).to_int64()
   }
@@ -836,6 +931,15 @@ fn scaled_floor(x : Double, digits : Int32) -> Int64 {
 /// `[0.0009, 0.0010]`——上界比桶里最大的样本还小。
 fn scaled_ceil(x : Double, digits : Int32) -> Int64 {
   let s = x * curve_scale(digits)
+  // 同 `scaled_floor`：越界立刻饱和返回。这里曾经是活锁 —— `ceil(s).to_int64()`
+  // 饱和成 Int64::MAX 后，`n.to_double() < s` 恒真，`n = n + 1L` 溢出回绕，
+  // 循环永不结束（1e300 的桶让 `curve` 30 秒不返回）。
+  if s >= curve_fixed_limit() {
+    return 9223372036854775807L
+  }
+  if s <= -curve_fixed_limit() {
+    return -9223372036854775807L - 1L
+  }
   if scaled_on_grid(s) {
     return @math.round(s).to_int64()
   }
@@ -938,9 +1042,14 @@ fn curve_labels_degraded(
   let widths : Array[Double] = []
   for row in curve {
     if !(row.0 == 0.0 && row.1 == 0.0) {
-      los.push(scaled_floor(row.0, digits))
-      his.push(scaled_ceil(row.1, digits))
-      widths.push(row.1 - row.0)
+      // 定点装不下的量级由 `curve_bucket_label` 走指数形式，不参与这一轮
+      // 「同一精度下是否说得过去」的比较（否则一行 1e300 会把整表精度抬满）。
+      if !curve_exceeds_fixed(row.0, digits) &&
+        !curve_exceeds_fixed(row.1, digits) {
+        los.push(scaled_floor(row.0, digits))
+        his.push(scaled_ceil(row.1, digits))
+        widths.push(row.1 - row.0)
+      }
     }
   }
   for i in 0..<los.length() {
@@ -1122,7 +1231,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  776
+  779
 }
 
 ///|
@@ -3160,6 +3269,12 @@ fn main {
     j = j + 1
   }
   let args = parse_args(tail)
+  // wasm-gc 没有独立 stderr（`eprintln` 落回 stdout）。写机读正文时把诊断闸
+  // 关掉，否则 `replay --json` 的文档中间会多出一行中文提示。
+  diag_enabled.val = should_emit_diag(
+    backend_has_stderr(),
+    machine_output_from_args(tail),
+  )
   // 全局层（不属于任何子命令）的第一道闸：`--help` / `-h` / `help` 直接出用法，
   // 任何多余的 token 都算用法错误。
   //

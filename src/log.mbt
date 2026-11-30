@@ -371,27 +371,94 @@ fn field_number_with_repr(
 }
 
 ///|
-/// 字面是否为**纯整数写法**（可带前导负号，无小数点/指数），若是则返回
-/// 其十进制数字串（不含负号）；否则返回 None。
+/// 把 JSON 数字字面按**十进制原文**化成整数值的数字串（不含符号）。
 ///
-/// 只做形态判定，不做数值解析——数值交给调用方用 Int64 解析并在溢出时
-/// 按「原文超界」处理。
+/// 只接受「数学上是整数」的写法：纯整数、`.0`/`.00`、`9007199254740992e0`、
+/// `90071992547409920e-1`、`9.007199254740992e15` 都算；`4.6` 这类带非零小数
+/// 部分的返回 None（交给调用方的 round 归一化，那是文档化行为）。
+///
+/// 为什么不用 `Json::Number` 的 `repr`：1.0.0-rc1 的 JSON 解析器在多数输入上
+/// 给出 `repr = None`（只有恰好 2^53 时才见到 `Some`），拿它判容量等于没判。
+/// 所以这里走原文，位数比较也不经过 Double。
 fn integer_literal_digits(text : String) -> String? {
   let s = text.trim().to_owned()
-  let body = if s.has_prefix("-") {
-    s.substring(start=1, end=s.length())
-  } else {
-    s
-  }
-  if body == "" {
-    return None
-  }
-  for c in body.to_array() {
-    if c < '0' || c > '9' {
+  let start = if s.has_prefix("-") { 1 } else { 0 }
+  let kept = StringBuilder::new()
+  let mut fraction = 0
+  let mut after_dot = false
+  let mut i = start
+  while i < s.length() && s[i] != 'e' && s[i] != 'E' {
+    let c = s[i]
+    if c == '.' {
+      after_dot = true
+    } else if c >= '0' && c <= '9' {
+      kept.write_string(s[i:i + 1].to_owned())
+      if after_dot {
+        fraction = fraction + 1
+      }
+    } else {
       return None
     }
+    i = i + 1
   }
-  Some(body)
+  let mut digits = kept.to_string()
+  if digits == "" {
+    return None
+  }
+  let mut exponent = 0
+  if i < s.length() {
+    i = i + 1
+    let neg = i < s.length() && s[i] == '-'
+    if i < s.length() && (s[i] == '-' || s[i] == '+') {
+      i = i + 1
+    }
+    if i >= s.length() {
+      return None
+    }
+    while i < s.length() {
+      let c = s[i]
+      if c < '0' || c > '9' {
+        return None
+      }
+      if exponent < 100000 {
+        exponent = exponent * 10 + c.to_int() - '0'.to_int()
+      }
+      i = i + 1
+    }
+    if neg {
+      exponent = -exponent
+    }
+  }
+  if digits == "0" {
+    return Some("0")
+  }
+  let shift = exponent - fraction
+  if shift < 0 {
+    let cut_count = -shift
+    if cut_count >= digits.length() {
+      return None
+    }
+    let cut = digits.length() - cut_count
+    for j in cut..<digits.length() {
+      if digits[j] != '0' {
+        return None
+      }
+    }
+    digits = digits.substring(end=cut)
+  } else if shift > 0 {
+    // 远超 2^53 的量级不必逐位展开：给一个一定超界的串就够了。
+    if shift > 100 {
+      return Some("1000000000000000000")
+    }
+    for _ in 0..<shift {
+      digits = digits + "0"
+    }
+  }
+  let mut first = 0
+  while first < digits.length() - 1 && digits[first] == '0' {
+    first = first + 1
+  }
+  Some(digits.substring(start=first))
 }
 
 ///|
@@ -445,6 +512,54 @@ fn field_double(
     Some(_) => raise BadLine(line_no, "字段 \{key} 不是数字")
     None => raise BadLine(line_no, "缺少字段 \{key}")
   }
+}
+
+///|
+/// 抽出本行 `"grade"` 之后的**数字原文**，不做任何数值解析。
+///
+/// 为什么需要它：`Json::Number` 的 `repr` 在 1.0.0-rc1 上多数输入是 `None`，
+/// 而 2^53+1 在 Double 上恰好等于 2^53，越界守卫看不见原文。JSONL 是「一行
+/// 一个对象」的格式，键名固定，扫一行原文是唯一不依赖解析器实现的选择。
+fn grade_spelling_from_line(line : StringView) -> String? {
+  let raw = line.to_owned()
+  let marker = "\"grade\""
+  let mut i = 0
+  while i + marker.length() <= raw.length() {
+    if raw[i:i + marker.length()].to_owned() == marker {
+      let mut j = i + marker.length()
+      while j < raw.length() &&
+            (
+              raw[j] == ' ' ||
+              raw[j] == '\t' ||
+              raw[j] == '\r' ||
+              raw[j] == '\n'
+            ) {
+        j = j + 1
+      }
+      if j < raw.length() && raw[j] == ':' {
+        j = j + 1
+        while j < raw.length() &&
+              (
+                raw[j] == ' ' ||
+                raw[j] == '\t' ||
+                raw[j] == '\r' ||
+                raw[j] == '\n'
+              ) {
+          j = j + 1
+        }
+        let start = j
+        while j < raw.length() && raw[j] != ',' && raw[j] != '}' {
+          j = j + 1
+        }
+        if start < j {
+          return Some(raw[start:j].trim().to_owned())
+        }
+        return None
+      }
+    }
+    i = i + 1
+  }
+  None
 }
 
 ///|
@@ -508,7 +623,11 @@ fn event_from_line(
   //
   // 带小数/指数的写法不受此限——round 归一化是文档化行为（1.5 → 2），
   // 不是静默改值。
-  match grade_repr {
+  let spelled = match grade_repr {
+    Some(text) => Some(text)
+    None => grade_spelling_from_line(line)
+  }
+  match spelled {
     Some(text) =>
       match integer_literal_digits(text) {
         Some(digits) =>
