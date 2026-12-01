@@ -68,3 +68,19 @@ test "curve 标签: 微小正区间不许退化成 [0.0, 0.0)" {
   // 精度确实被抬到了能把两个 1e-9 量级的边界分开的程度。
   assert_true(digits >= 10)
 }
+
+///|
+test "curve 标签: 次正规正间隔的上界不退化成 0（SUB-12）" {
+  // 5e-324 级别的样本在 12 位定点下 round 成 0，旧实现把非空桶打成
+  // `[0.000000000000, 0.000000000000]`（空集记号却有样本）。
+  // `scaled_ceil` 对「正且 round 到 0」至少给一格；零保持 0。
+  inspect(scaled_ceil(1.0e-320, 12), content="1")
+  inspect(scaled_floor(-1.0e-320, 12), content="-1")
+  inspect(scaled_ceil(0.0, 12), content="0")
+  inspect(scaled_floor(0.0, 12), content="0")
+  let label = curve_bucket_label(0.0, 1.0e-320, 12, false)
+  // 非退化：两个端点不能都印成 0.000000000000。
+  assert_false(label.contains("0.000000000000, 0.000000000000"))
+  // 包含性：上界至少是 1e-12（> 样本）。
+  assert_true(label.contains("0.000000000001"))
+}

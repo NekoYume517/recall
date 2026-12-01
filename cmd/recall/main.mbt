@@ -915,7 +915,14 @@ fn scaled_floor(x : Double, digits : Int32) -> Int64 {
     return -9223372036854775807L - 1L
   }
   if scaled_on_grid(s) {
-    return @math.round(s).to_int64()
+    let n = @math.round(s).to_int64()
+    // 负的小量：round 会把它吸成 0，下界就落到了样本的**右边**，
+    // `[0,0]` 这种退化区间还会让非空桶看起来是空的（SUB-12）。
+    // 向负方向至少保留一格。
+    if n == 0L && s < 0.0 {
+      return -1L
+    }
+    return n
   }
   let mut n = @math.floor(s).to_int64()
   while n.to_double() > s {
@@ -941,7 +948,15 @@ fn scaled_ceil(x : Double, digits : Int32) -> Int64 {
     return -9223372036854775807L - 1L
   }
   if scaled_on_grid(s) {
-    return @math.round(s).to_int64()
+    let n = @math.round(s).to_int64()
+    // 正的小量：round 会把它吸成 0，上界就落到了样本的**左边**，
+    // 非空桶被打成 `[0.000000000000, 0.000000000000]`（SUB-12）。
+    // 向上取整至少给一格：样本仍在 `[lo, hi)` 内，且区间不再退化。
+    // `s == 0.0` 仍是 0 —— 零间隔桶的语义不能动（RC-31）。
+    if n == 0L && s > 0.0 {
+      return 1L
+    }
+    return n
   }
   let mut n = @math.ceil(s).to_int64()
   while n.to_double() < s {
@@ -1231,7 +1246,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  779
+  782
 }
 
 ///|

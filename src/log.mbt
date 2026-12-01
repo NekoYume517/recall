@@ -520,10 +520,20 @@ fn field_double(
 /// 为什么需要它：`Json::Number` 的 `repr` 在 1.0.0-rc1 上多数输入是 `None`，
 /// 而 2^53+1 在 Double 上恰好等于 2^53，越界守卫看不见原文。JSONL 是「一行
 /// 一个对象」的格式，键名固定，扫一行原文是唯一不依赖解析器实现的选择。
+///
+/// **取最后一个同名键**（RJ-R 收口）：`@json.parse` 落到 `Map` 是 last-wins
+/// （API.md §2），`event_from_line` 取到的也是**最后**一个 `grade`。若这里按
+/// 第一次出现取原文，就会拿一个「不是生效值」的拼写去做容量判定：
+///   - 前一个 `grade` 是小整数、后一个（生效）是 `9.007199254740993e15`
+///     ⇒ 原文检查看的是小整数，2^53+1 生效值被静默舍入成 2^53（该拒未拒）；
+///   - 前一个 `grade` 是超 2^53、后一个（生效）是 `3`
+///     ⇒ 原文检查看的是前面那个，合法事件被误拒（该收未收）。
+/// 两种方向都与 last-wins 语义自相矛盾，所以按「最后一个 `"grade"`」取值。
 fn grade_spelling_from_line(line : StringView) -> String? {
   let raw = line.to_owned()
   let marker = "\"grade\""
   let mut i = 0
+  let mut last : String? = None
   while i + marker.length() <= raw.length() {
     if raw[i:i + marker.length()].to_owned() == marker {
       let mut j = i + marker.length()
@@ -552,14 +562,18 @@ fn grade_spelling_from_line(line : StringView) -> String? {
           j = j + 1
         }
         if start < j {
-          return Some(raw[start:j].trim().to_owned())
+          last = Some(raw[start:j].trim().to_owned())
+        } else {
+          last = None
         }
-        return None
+        // 跳过这个值，继续向后找可能覆盖它的同名键（last-wins）。
+        i = j
+        continue
       }
     }
     i = i + 1
   }
-  None
+  last
 }
 
 ///|
