@@ -52,10 +52,17 @@ fn rc21_run_replay_json(path : String) -> (Int32, String) {
 ///|
 /// 把一段文本写成临时 JSONL 文件，返回路径。
 ///
-/// 落在系统临时目录里（`recall_rc21_<name>.jsonl`），不污染仓库；`moon test`
-/// 跑完由下一次运行覆盖同名文件，不留垃圾。
+/// **落在 `_build/recall_test_tmp/` 下**（`test_tmp_path`），不碰仓库根目录。
+///
+/// 修复前这里是裸文件名 `"__rc21_<name>.jsonl"`，而 `moon test` 的当前目录
+/// 就是仓库根目录——于是用例在**用户的工作区里**造文件、再 `remove_file` 掉。
+/// 用户若恰有同名文件会被覆盖并删除；任何一条断言中途失败则 `cleanup` 不执行，
+/// 文件留在树里让 `git status` 变脏（本文件下游的 `rc21_cleanup` 注释当时就
+/// 承认了这点）。而且第 55 行原先写着「落在系统临时目录里
+/// （`recall_rc21_<name>.jsonl`）」——**实现从来没有写过系统临时目录**，
+/// 那句是假话（2026-12-03 审计 TEST-TMP）。
 fn rc21_write_tmp(name : String, body : String) -> String {
-  let path = "__rc21_" + name + ".jsonl"
+  let path = test_tmp_path("__rc21_" + name + ".jsonl")
   let _ = @fs.write_string_to_file(path, body) catch {
     _ => abort("cannot write fixture")
   }

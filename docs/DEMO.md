@@ -22,14 +22,18 @@ moon version
 
 ```bash
 moon check
-moon test # 782 个测试
+moon test # 788 个测试
 moon build --target wasm
 ```
 
-预期：`Total tests: 782, passed: 782, failed: 0.`
+预期：`Total tests: 788, passed: 788, failed: 0.`
 
 > `Total tests` 是**硬编码的期望值**，由 `cmd/recall/docs_test_count_wbtest.mbt` 锁住：
 > 它数源码树里 `test "` 的真实条数并与本行比对，漏改会红。逐轮的计数变化见 `../../HANDOVER.md`。
+>
+> 本文里**每一个 CLI 输出块都真的被回放过**：`cmd/recall/demo_replay_wbtest.mbt`
+> 按下面的命令逐条调 `run_cli`，把 stdout 逐行、诊断逐字节、退出码逐值比对，
+> 并对 `examples/reviews.jsonl` 做前后字节级哨兵。改任何一个数字都会红。
 
 ## 二、核心产出：积压预测
 
@@ -57,6 +61,7 @@ moon run cmd/recall -- simulate --scheduler fsrs --days 90 --new-per-day 20 --re
 
 ```
 最终积压:   1294 张
+
 → 90 天后仍有 1294 张卡在排队等待复习
 ```
 
@@ -80,7 +85,7 @@ moon run cmd/recall -- replay --log examples/reviews.jsonl --scheduler fsrs
 
 ```
 调度器: fsrs
-日志:   examples\reviews.jsonl (750 个事件)
+日志:   examples/reviews.jsonl (750 个事件)
 卡片:   25 张
 复习:   750 次
 遗忘:   132 次
@@ -88,6 +93,9 @@ moon run cmd/recall -- replay --log examples/reviews.jsonl --scheduler fsrs
 带符号偏差:   4.02 天（逾期为正 / 提前为负）
 逾期复习占比: 100.00%
 ```
+
+`日志:` 行是**原样回显你给的路径**。上面写的是 `/`（与全文的命令一致）；Windows
+上若把 `--log` 写成 `examples\reviews.jsonl`，这一行就会跟着显示反斜杠。
 
 三行偏差的口径各不相同，混读会得出相反结论：
 
@@ -173,12 +181,12 @@ moon run cmd/recall -- curve --log examples/reviews.jsonl --buckets 10
 预期趋势（桶是左闭右开区间，最后一桶闭区间覆盖最大间隔）：
 
 ```
-[0.0, 18.0)         91.85%
-[17.9, 36.0)        80.21%
-[35.9, 54.0)        54.90%
-[53.9, 72.0)        74.29%
+[0.0, 18.0)         91.85%  ###########################
+[17.9, 36.0)        80.21%  ########################
+[35.9, 54.0)        54.90%  ################
+[53.9, 72.0)        74.29%  ######################
 ...
-[161.9, 179.9]      50.00%
+[161.9, 179.9]      50.00%  ###############
 ```
 
 **标签是桶沿按桶宽精度取整后的显示值，两端都朝外取整（RC-33）**：下界向下
@@ -271,10 +279,10 @@ moon test
 
 ```bash
 moon run cmd/recall -- replay --log nope.jsonl --scheduler sm2
-# → 错误信息 + exit 1
+# → 数据错误: 无法读取文件 nope.jsonl   exit 1
 
 moon run cmd/recall -- replay --log examples/reviews.jsonl --scheduler bogus
-# → 未知调度器 + exit 2
+# → 用法错误: 未知调度器 bogus   exit 2
 ```
 
 ## 十、测试覆盖了哪些边界

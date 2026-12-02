@@ -44,8 +44,12 @@ fn rc21b_stats(path : String) -> (Int32, String) {
 ///
 /// 第三版改动：原来失败 `abort("cannot write fixture")`，在测试框架里等于
 /// 「整条用例 error」，CI 上几十次往返里任何一次抖动都会炸掉用例。
+///
+/// 第五版（2026-12-03 审计 TEST-TMP）：路径改走 `test_tmp_path`。原先这里是
+/// **裸文件名** `"__rc21b_<name>.jsonl"`——`moon test` 的当前目录是仓库根目录，
+/// 于是测试在**用户的工作区里**造文件、再删掉同名文件（copybook CB-34 同一形态）。
 fn rc21b_write(name : String, body : String) -> String? {
-  let path = "__rc21b_" + name + ".jsonl"
+  let path = test_tmp_path("__rc21b_" + name + ".jsonl")
   let r : Unit? = Some(@fs.write_string_to_file(path, body)) catch { _ => None }
   match r {
     Some(_) => Some(path)

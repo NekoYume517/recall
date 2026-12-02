@@ -1246,7 +1246,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  782
+  788
 }
 
 ///|
@@ -3263,18 +3263,19 @@ let argv_prefix : Int32 = 1
 let argv_prefix : Int32 = 2
 
 ///|
-fn main {
-  let argv = @env.args()
-  // argv[0] 是程序自身，跳过（js 上还要跳过 node，见 `argv_prefix`）
-  let rest : Array[String] = []
-  let mut i = argv_prefix
-  while i < argv.length() {
-    rest.push(argv[i])
-    i = i + 1
-  }
+/// CLI 主体：吃**已经跳过程序名**的实参表，返回退出码。
+///
+/// 为什么把它从 `main` 里抽出来（copybook / bitnum 同形）：`@sys.exit` 之后的
+/// 代码不可达，而「按 DEMO 里的一条命令真的跑一遍、逐行比对输出、再跑下一条」
+/// 必须在**同一个进程里**继续下去。抽出之后 `main` 只负责取 argv 与退出，
+/// 回放锁（`demo_replay_wbtest.mbt`）直接调本函数拿 (stdout, 诊断, 退出码)。
+///
+/// 凡是 `main` 里曾经 `@sys.exit(N)` 的位置，现在一律 `return N`——
+/// **退出码语义一个都没变**（0 成功 / 1 数据错误 / 2 用法错误）。
+fn run_cli(rest : Array[String]) -> Int32 {
   if rest.length() == 0 {
     diag(usage_text())
-    @sys.exit(2)
+    return 2
   }
   let sub = rest[0]
   let tail : Array[String] = []
@@ -3302,7 +3303,7 @@ fn main {
       parse_usage_error(
         "help 不接受位置参数，多余的 " + args.positionals.join(", "),
       )
-      @sys.exit(2)
+      return 2
     }
     let extra : Array[String] = []
     for key, _ in args.params {
@@ -3313,10 +3314,10 @@ fn main {
     }
     if extra.length() > 0 {
       parse_usage_error("help 不接受参数，多余的 " + extra.join(", "))
-      @sys.exit(2)
+      return 2
     }
     emit(usage_text())
-    return
+    return 0
   }
   // **未知参数键报错，不静默忽略**（N-5，2026-11-04 审计）。
   //
@@ -3353,7 +3354,7 @@ fn main {
   let positional_err = positional_args_error(sub, args)
   if positional_err.length() > 0 {
     diag(positional_err)
-    @sys.exit(2)
+    return 2
   }
   if allowed.length() > 0 {
     let unknown : Array[String] = []
@@ -3373,7 +3374,7 @@ fn main {
       diag(
         "用法错误: 未知参数 \{unknown_text}（\{sub} 接受: \{allowed_text}）",
       )
-      @sys.exit(2)
+      return 2
     }
     // 值形参数的 flag 形态：键写了但值位置是另一个 -- 开头的 token（或
     // 没有 token）。此时该参数会被归进 flags、读取点视同「未提供」而
@@ -3381,7 +3382,7 @@ fn main {
     let flag_err = flag_shaped_value_error(sub, args)
     if flag_err.length() > 0 {
       diag(flag_err)
-      @sys.exit(2)
+      return 2
     }
   }
   let code = match sub {
@@ -3396,6 +3397,20 @@ fn main {
       2
     }
   }
+  code
+}
+
+///|
+fn main {
+  let argv = @env.args()
+  // argv[0] 是程序自身，跳过（js 上还要跳过 node，见 `argv_prefix`）
+  let rest : Array[String] = []
+  let mut i = argv_prefix
+  while i < argv.length() {
+    rest.push(argv[i])
+    i = i + 1
+  }
+  let code = run_cli(rest)
   if code != 0 {
     @sys.exit(code)
   }
