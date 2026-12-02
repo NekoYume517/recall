@@ -1283,7 +1283,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  794
+  820
 }
 
 ///|
@@ -3441,16 +3441,25 @@ fn run_cli(rest : Array[String]) -> Int32 {
 }
 
 ///|
-fn main {
-  let argv = @env.args()
-  // argv[0] 是程序自身，跳过（js 上还要跳过 node，见 `argv_prefix`）
+/// 跳过程序名后的实参表。`argv_prefix` 按后端不同（js 上还要跳 node）。
+///
+/// 抽成独立函数只为可测（第四轮变异测试 M04x-21）：`main` 本身不被任何
+/// 用例执行，它里面的 `i < argv.length()` / `i = i + 1` 写错（`<=` 越界、
+/// `- 1` 死循环）整套测试都看不见。行为与原先逐字一致。
+fn argv_tail(argv : Array[String]) -> Array[String] {
   let rest : Array[String] = []
   let mut i = argv_prefix
   while i < argv.length() {
     rest.push(argv[i])
     i = i + 1
   }
-  let code = run_cli(rest)
+  rest
+}
+
+///|
+fn main {
+  // argv[0] 是程序自身，跳过（js 上还要跳过 node，见 `argv_prefix`）
+  let code = run_cli(argv_tail(@env.args()))
   if code != 0 {
     @sys.exit(code)
   }

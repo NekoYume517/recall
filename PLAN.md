@@ -2,7 +2,7 @@
 
 > 仓库：<https://github.com/NekoYume517/recall>
 > 赛事：MoonBit Hackathon 2026
-> 状态：已交付（`moon check` 0 错误 · **794 测试全绿** · CI 全绿 · wasm 构建通过）
+> 状态：已交付（`moon check` 0 错误 · **820 测试全绿** · CI 全绿 · wasm 构建通过）
 > 上一行的数字是**当前状态声明**，只对齐 `docs_test_count()`（`cmd/recall/main.mbt`）；`docs/DEMO.md` 的两处期望值由 `cmd/recall/docs_test_count_wbtest.mbt`、这一行由 `cmd/recall/plan_status_count_wbtest.mbt`（RC-34）一起锁住，改一处必须三处同改。括号里下面这串是**历史演进**（2026-11-29 第二十一轮实测，669 → 691 → 708 → 716 → 733 → 738），保留原值，不参与锁。
 
 ---
