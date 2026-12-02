@@ -53,11 +53,48 @@ fn emit(msg : String) -> Unit {
 
 ///|
 /// 诊断输出（stderr）：用法错误、数据错误、守卫拒绝、预算中止、提示。
+///
+/// 受 `diag_enabled` 闸约束——机读正文 + 后端无独立 stderr 时静默，
+/// 避免把一行中文告警写进 `out.json`。**致命**诊断不走这里，走
+/// `fatal_diag`（见 RC-43-1）。
 fn diag(msg : String) -> Unit {
   if diag_enabled.val {
     let sink = stderr_sink.val
     sink(msg)
   }
+}
+
+///|
+/// **致命**诊断输出（stderr）：数据错误、用法错误、守卫拒绝、预算中止。
+///
+/// 与 `diag` 的区别只有一条：**不受机读闸约束**（RC-43-1，2026-12-03）。
+///
+/// ## 为什么必须分两个出口
+///
+/// `should_emit_diag` 的收益是「正文不变形」，代价是「失败无原因」。这个
+/// 权衡在**提示**上成立（丢一条同刻事件告警，用户仍拿到完整 JSON），但在
+/// **致命**诊断上不成立：致命诊断一定发生在任何数据正文之前
+/// （`load_log` 在解析前、各守卫在 `emit` 前、用法错误在分发前），此时
+/// stdout 上**没有正文可变形**。闸保护的是一个不存在的正文，代价是抹掉
+/// 唯一的失败原因。
+///
+/// 实测（wasm-gc，2026-12-03）：
+///
+///     recall replay --log 不存在的文件 --json   → exit 1，两流均 0 字节
+///     recall replay --log 不存在的文件          → exit 1，数据错误: 无法读取文件 …
+///
+/// 用户拿到的是「一个字节都没有的失败」，脚本无法区分「文件不存在」
+/// 「JSON 坏了」「参数写错了」——正是 `load_log` 五条分支各写一句原因
+/// 想避免的事。
+///
+/// ## 为什么仍然写 stderr 而不是改走 stdout
+///
+/// 保持「stdout 只放数据」这条既有契约（第十七轮 F1）。wasm-gc 上
+/// `eprintln` 会由 core 落回 stdout，那是后端的性质，不是本函数的
+/// 选择——三个后端的行为因此一致：**原因总是出现在诊断流上**。
+fn fatal_diag(msg : String) -> Unit {
+  let sink = stderr_sink.val
+  sink(msg)
 }
 
 ///|
@@ -1246,7 +1283,7 @@ fn cli_review_limit_default() -> Int32 {
 /// 漏改会被 `docs_test_count_wbtest` 的 RC-22-5c 抓住（它数源码树里的
 /// `test "…"` 块并与本常量比对），不必再靠人记。
 fn docs_test_count() -> Int32 {
-  788
+  794
 }
 
 ///|
@@ -1941,13 +1978,13 @@ fn read_text(path : String) -> String? {
 fn load_log(path : String) -> @lib.ReviewLog? {
   match read_text(path) {
     None => {
-      diag("数据错误: 无法读取文件 " + path)
+      fatal_diag("数据错误: 无法读取文件 " + path)
       None
     }
     Some(text) => {
       let parsed = Some(@lib.ReviewLog::from_jsonl(text)) catch {
         @lib.BadLine(ln, why) => {
-          diag(
+          fatal_diag(
             "数据错误: 第 " +
             ln.to_string() +
             " 行解析失败 — " +
@@ -1956,7 +1993,7 @@ fn load_log(path : String) -> @lib.ReviewLog? {
           None
         }
         @lib.BadTimestamp(ln, raw) => {
-          diag(
+          fatal_diag(
             "数据错误: 第 " +
             ln.to_string() +
             " 行时间戳非法 — " +
@@ -1965,7 +2002,7 @@ fn load_log(path : String) -> @lib.ReviewLog? {
           None
         }
         _ => {
-          diag("数据错误: JSONL 解析失败")
+          fatal_diag("数据错误: JSONL 解析失败")
           None
         }
       }
@@ -1977,7 +2014,7 @@ fn load_log(path : String) -> @lib.ReviewLog? {
             // Err 分支必须打印原因：core 的 from_jsonl 把错误包在 Result 里，
             // 不 raise 也不打印，静默返回 None 会让用户只看到退出码 1。
             Err(@lib.BadLine(ln, why)) => {
-              diag(
+              fatal_diag(
                 "数据错误: 第 " +
                 ln.to_string() +
                 " 行解析失败 — " +
@@ -1986,7 +2023,7 @@ fn load_log(path : String) -> @lib.ReviewLog? {
               None
             }
             Err(@lib.BadTimestamp(ln, raw)) => {
-              diag(
+              fatal_diag(
                 "数据错误: 第 " +
                 ln.to_string() +
                 " 行时间戳非法 — " +
@@ -2107,12 +2144,12 @@ fn rc32_curve_order_hints(log : @lib.ReviewLog) -> Array[String] {
 fn cmd_replay(args : Args) -> Int32 {
   let path = args.get("log", "")
   if path.length() == 0 {
-    diag("用法错误: replay 需要 --log FILE")
+    fatal_diag("用法错误: replay 需要 --log FILE")
     return 2
   }
   let sched_name = args.get("scheduler", "fsrs")
   if !@lib.scheduler_name_valid(sched_name) {
-    diag(
+    fatal_diag(
       "用法错误: 未知调度器 " +
       sched_name +
       "（可选 sm2 / fsrs / leitner）",
@@ -2262,17 +2299,17 @@ fn cmd_replay(args : Args) -> Int32 {
 fn cmd_compare(args : Args) -> Int32 {
   let path = args.get("log", "")
   if path.length() == 0 {
-    diag("用法错误: compare 需要 --log FILE")
+    fatal_diag("用法错误: compare 需要 --log FILE")
     return 2
   }
   let a_name = args.get("a", "sm2")
   let b_name = args.get("b", "fsrs")
   if !@lib.scheduler_name_valid(a_name) {
-    diag("用法错误: 未知调度器 --a " + a_name)
+    fatal_diag("用法错误: 未知调度器 --a " + a_name)
     return 2
   }
   if !@lib.scheduler_name_valid(b_name) {
-    diag("用法错误: 未知调度器 --b " + b_name)
+    fatal_diag("用法错误: 未知调度器 --b " + b_name)
     return 2
   }
   let log = match load_log(path) {
@@ -2454,12 +2491,12 @@ fn cmd_compare(args : Args) -> Int32 {
 fn cmd_simulate(args : Args) -> Int32 {
   let sched_name = args.get("scheduler", "fsrs")
   if !@lib.scheduler_name_valid(sched_name) {
-    diag("用法错误: 未知调度器 " + sched_name)
+    fatal_diag("用法错误: 未知调度器 " + sched_name)
     return 2
   }
   let policy = args.get("policy", "realistic")
   if !@lib.grade_policy_valid(policy) {
-    diag(
+    fatal_diag(
       "用法错误: 未知评分策略 " +
       policy +
       "（可选 optimistic / realistic / pessimistic）",
@@ -2475,7 +2512,7 @@ fn cmd_simulate(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --days 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2488,7 +2525,7 @@ fn cmd_simulate(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --new-per-day 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2501,7 +2538,7 @@ fn cmd_simulate(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --review-limit 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2514,7 +2551,7 @@ fn cmd_simulate(args : Args) -> Int32 {
       match parse_double_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --retention 需要一个小数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2527,7 +2564,7 @@ fn cmd_simulate(args : Args) -> Int32 {
       match parse_int64_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --seed 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2537,11 +2574,11 @@ fn cmd_simulate(args : Args) -> Int32 {
   // 量级守卫：负数与天文天数都在这里拦下
   let days_err = days_range_error(days)
   if days_err.length() > 0 {
-    diag(days_err)
+    fatal_diag(days_err)
     return 2
   }
   if new_per_day < 0 {
-    diag("用法错误: --new-per-day 必须非负")
+    fatal_diag("用法错误: --new-per-day 必须非负")
     return 2
   }
   // **量级守卫**（N-3，2026-11-04 审计）。
@@ -2561,7 +2598,7 @@ fn cmd_simulate(args : Args) -> Int32 {
   //   --new-per-day / --review-limit <= 100000（每张卡每天一条记录的量级）
   // 100000 张/天已远超任何真实学习场景（一年也才 3650 万张），不误伤。
   if new_per_day > cli_per_day_max() {
-    diag(
+    fatal_diag(
       "用法错误: --new-per-day 必须 <= " +
       cli_per_day_max().to_string() +
       "（模拟器逐张建卡，超出会耗尽内存），得到 \{new_per_day}",
@@ -2569,11 +2606,11 @@ fn cmd_simulate(args : Args) -> Int32 {
     return 2
   }
   if review_limit < 0 {
-    diag("用法错误: --review-limit 必须非负（0 表示不限）")
+    fatal_diag("用法错误: --review-limit 必须非负（0 表示不限）")
     return 2
   }
   if review_limit > cli_per_day_max() {
-    diag(
+    fatal_diag(
       "用法错误: --review-limit 必须 <= " +
       cli_per_day_max().to_string() +
       "（模拟器逐张复习，超出会耗尽内存），得到 \{review_limit}",
@@ -2593,7 +2630,7 @@ fn cmd_simulate(args : Args) -> Int32 {
   // 所以比较用 `>`（`cli_hygiene_test.mbt` 的 N-3 用例锁的是 `days=1 × 100000`）。
   let total_cards_err = total_cards_error(days, new_per_day)
   if total_cards_err.length() > 0 {
-    diag(total_cards_err)
+    fatal_diag(total_cards_err)
     return 2
   }
   // **扫描量守卫**（2026-11-13 审计 D1）。上面那条管的是卡数（内存），
@@ -2603,7 +2640,7 @@ fn cmd_simulate(args : Args) -> Int32 {
   // 只是这侧当时只按 days 修了一半。
   let scan_err = simulate_scan_error(days, new_per_day)
   if scan_err.length() > 0 {
-    diag(scan_err)
+    fatal_diag(scan_err)
     return 2
   }
   let cfg : @lib.SimConfig = {
@@ -2628,7 +2665,7 @@ fn cmd_simulate(args : Args) -> Int32 {
   let res = match outcome {
     @lib.Completed(r) => r
     @lib.Aborted(a) => {
-      diag(simulate_budget_error(a, days, new_per_day, review_limit))
+      fatal_diag(simulate_budget_error(a, days, new_per_day, review_limit))
       return 2
     }
   }
@@ -2717,7 +2754,7 @@ fn cmd_simulate(args : Args) -> Int32 {
 fn cmd_stats(args : Args) -> Int32 {
   let path = args.get("log", "")
   if path.length() == 0 {
-    diag("用法错误: stats 需要 --log FILE")
+    fatal_diag("用法错误: stats 需要 --log FILE")
     return 2
   }
   let log = match load_log(path) {
@@ -2774,7 +2811,7 @@ fn cmd_stats(args : Args) -> Int32 {
 fn cmd_curve(args : Args) -> Int32 {
   let path = args.get("log", "")
   if path.length() == 0 {
-    diag("用法错误: curve 需要 --log FILE")
+    fatal_diag("用法错误: curve 需要 --log FILE")
     return 2
   }
   // 数值参数区分「未提供」（用默认）与「提供了但不是数字」（用法错误），
@@ -2787,7 +2824,7 @@ fn cmd_curve(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --buckets 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2795,7 +2832,7 @@ fn cmd_curve(args : Args) -> Int32 {
       }
   }
   if buckets < 1 {
-    diag("用法错误: --buckets 必须 >= 1")
+    fatal_diag("用法错误: --buckets 必须 >= 1")
     return 2
   }
   // 上界 10000：retention_curve 会按桶数分配两个 Int 数组
@@ -2803,7 +2840,7 @@ fn cmd_curve(args : Args) -> Int32 {
   // wasm 分配直接 unreachable 崩溃（exit 1 + 栈回溯），而不是可读的
   // 用法错误。真实曲线用不到上万桶，超出即视为误输入。
   if buckets > cli_buckets_max() {
-    diag(
+    fatal_diag(
       "用法错误: --buckets 必须 <= " +
       cli_buckets_max().to_string() +
       "，得到 \{buckets}",
@@ -2930,12 +2967,12 @@ fn cmd_curve(args : Args) -> Int32 {
 fn cmd_advice(args : Args) -> Int32 {
   let sched_name = args.get("scheduler", "fsrs")
   if !@lib.scheduler_name_valid(sched_name) {
-    diag("用法错误: 未知调度器 " + sched_name)
+    fatal_diag("用法错误: 未知调度器 " + sched_name)
     return 2
   }
   let policy = args.get("policy", "realistic")
   if !@lib.grade_policy_valid(policy) {
-    diag("用法错误: 未知评分策略 " + policy)
+    fatal_diag("用法错误: 未知评分策略 " + policy)
     return 2
   }
   let days = match args.get_opt("days") {
@@ -2944,7 +2981,7 @@ fn cmd_advice(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --days 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2957,7 +2994,7 @@ fn cmd_advice(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --review-limit 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2970,7 +3007,7 @@ fn cmd_advice(args : Args) -> Int32 {
       match parse_double_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --retention 需要一个小数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2983,7 +3020,7 @@ fn cmd_advice(args : Args) -> Int32 {
       match parse_int64_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --seed 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -2996,7 +3033,7 @@ fn cmd_advice(args : Args) -> Int32 {
       match parse_int_loose(v) {
         Some(n) => n
         None => {
-          diag(
+          fatal_diag(
             "用法错误: --target-backlog 需要一个整数，得到 '\{echo_field(v)}'",
           )
           return 2
@@ -3004,7 +3041,7 @@ fn cmd_advice(args : Args) -> Int32 {
       }
   }
   if days <= 0 {
-    diag("用法错误: --days 必须为正")
+    fatal_diag("用法错误: --days 必须为正")
     return 2
   }
   // advice 每次 probe 都是一整段完整模拟，而 `load_advice` 最多探测
@@ -3012,7 +3049,7 @@ fn cmd_advice(args : Args) -> Int32 {
   // 旧注释写错了量级。单轴守卫与 simulate 同阈值，乘积另由下面的
   // `advice_cost_error` 管。
   if days > cli_days_max() {
-    diag(
+    fatal_diag(
       "用法错误: --days 必须 <= " +
       cli_days_max().to_string() +
       "（advice 每次探测都是完整模拟），得到 \{days}",
@@ -3020,14 +3057,14 @@ fn cmd_advice(args : Args) -> Int32 {
     return 2
   }
   if review_limit < 0 {
-    diag("用法错误: --review-limit 必须非负（0 表示不限）")
+    fatal_diag("用法错误: --review-limit 必须非负（0 表示不限）")
     return 2
   }
   // --review-limit 同时是 advice 的**扫描上界**（探测次数随它增长），
   // 所以它比 simulate 更敏感：`--review-limit 100000000` 会先在第一发探测
   // 里 wasm 分配崩溃（N-3）。守卫阈值与 simulate 对齐。
   if review_limit > cli_per_day_max() {
-    diag(
+    fatal_diag(
       "用法错误: --review-limit 必须 <= " +
       cli_per_day_max().to_string() +
       "（它既是复习上限也是扫描上界，超出会耗尽内存），得到 \{review_limit}",
@@ -3035,7 +3072,7 @@ fn cmd_advice(args : Args) -> Int32 {
     return 2
   }
   if target_backlog < 0 {
-    diag("用法错误: --target-backlog 必须非负")
+    fatal_diag("用法错误: --target-backlog 必须非负")
     return 2
   }
   // **成本守卫**（2026-11-12 遗留项 A1）。上面两条单轴守卫管不住乘积：
@@ -3044,7 +3081,7 @@ fn cmd_advice(args : Args) -> Int32 {
   // 依据见 `advice_cost_error` 的注释。放在单轴守卫之后，保证乘积不溢出。
   let advice_cost_err = advice_cost_error(days, review_limit)
   if advice_cost_err.length() > 0 {
-    diag(advice_cost_err)
+    fatal_diag(advice_cost_err)
     return 2
   }
   let s = @lib.AnyScheduler::by_name_with_retention(
@@ -3077,7 +3114,7 @@ fn cmd_advice(args : Args) -> Int32 {
   let r = match @lib.load_advice_with_budget(s, req, simulate_work_limit()) {
     @lib.AdviceCompleted(r) => r
     @lib.AdviceAborted(a) => {
-      diag(advice_budget_error(a, days, review_limit))
+      fatal_diag(advice_budget_error(a, days, review_limit))
       return 2
     }
   }
@@ -3225,9 +3262,11 @@ fn positional_args_error(sub : String, args : Args) -> String {
 
 ///|
 fn usage_error(msg : String) -> Unit {
-  diag("用法错误: " + msg)
-  diag("")
-  diag(usage_text())
+  fatal_diag("用法错误: " + msg)
+  // 用法正文是**错误报告的一部分**，不是可丢的提示——与上面那行走同一个
+  // 出口，否则机读模式下只剩一句「用法错误: x」而没有该看什么（RC-43-1）。
+  fatal_diag("")
+  fatal_diag(usage_text())
 }
 
 ///|
@@ -3242,7 +3281,7 @@ fn usage_error(msg : String) -> Unit {
 /// `recall stats --log x --json > out.json` 一旦拼错参数，out.json 就被用法
 /// 正文写脏，退出码 2 又确实非零，读者只能靠肉眼判断这份文件是数据还是诊断。
 fn parse_usage_error(msg : String) -> Unit {
-  diag("用法错误: " + msg)
+  fatal_diag("用法错误: " + msg)
 }
 
 ///|
@@ -3274,7 +3313,8 @@ let argv_prefix : Int32 = 2
 /// **退出码语义一个都没变**（0 成功 / 1 数据错误 / 2 用法错误）。
 fn run_cli(rest : Array[String]) -> Int32 {
   if rest.length() == 0 {
-    diag(usage_text())
+    // 无实参是用法错误（exit 2），用法正文属于错误报告（RC-43-1）。
+    fatal_diag(usage_text())
     return 2
   }
   let sub = rest[0]
@@ -3353,7 +3393,7 @@ fn run_cli(rest : Array[String]) -> Int32 {
   // 剩下的全是多余的——`recall simulate 200` 以前跑默认 90 天并 exit 0。
   let positional_err = positional_args_error(sub, args)
   if positional_err.length() > 0 {
-    diag(positional_err)
+    fatal_diag(positional_err)
     return 2
   }
   if allowed.length() > 0 {
@@ -3371,7 +3411,7 @@ fn run_cli(rest : Array[String]) -> Int32 {
     if unknown.length() > 0 {
       let unknown_text = unknown.join(", ")
       let allowed_text = allowed.join(", ")
-      diag(
+      fatal_diag(
         "用法错误: 未知参数 \{unknown_text}（\{sub} 接受: \{allowed_text}）",
       )
       return 2
@@ -3381,7 +3421,7 @@ fn run_cli(rest : Array[String]) -> Int32 {
     // 静默回退默认值 —— 与「--days abc / --days= 都 exit 2」三态不一致。
     let flag_err = flag_shaped_value_error(sub, args)
     if flag_err.length() > 0 {
-      diag(flag_err)
+      fatal_diag(flag_err)
       return 2
     }
   }
