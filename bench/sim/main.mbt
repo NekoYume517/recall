@@ -38,20 +38,22 @@ fn main {
   let s = @lib.AnyScheduler::by_name("fsrs")
   for cfg in configs {
     let (name, days, per_day, rl) = cfg
-    let c : @lib.SimConfig = {
-      days,
-      new_per_day: per_day,
-      review_limit: rl,
-      desired_retention: 0.9,
-      grade_fn: @lib.grade_policy_with_seed("realistic", 20240101L),
-      seed: 20240101L,
-    }
     let mut first = 0.0
     let mut best = 1.0e18
     let mut tail = 0
     let mut trev = 0
     let mut k = 0
     while k < reps {
+      // 每轮重建 config：grade_fn 是有状态 LCG 闭包，复用会让第 2 轮起
+      // 跑在另一条随机流上（数值都变了），before/after 就不可比。
+      let c : @lib.SimConfig = {
+        days,
+        new_per_day: per_day,
+        review_limit: rl,
+        desired_retention: 0.9,
+        grade_fn: @lib.grade_policy_with_seed("realistic", 20240101L),
+        seed: 20240101L,
+      }
       let t = @cbench.monotonic_clock_start()
       let r = @lib.simulate(s, c)
       let ms = @cbench.monotonic_clock_end(t) / 1000.0
