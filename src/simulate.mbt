@@ -285,6 +285,114 @@ fn day_start(day : Int32) -> Timestamp {
   day.to_int64() * 86400L
 }
 
+// ---------------------------------------------------------------------------
+// 到期队列的两件基础设施（2026-12-03 性能审计）
+//
+// 这两个循环旧实现里每天各跑一遍（全表扫描），而 `sort_by` 里每比较一次就要
+// 把两个 `CardState` 整体取出来、比两次 `String` 字典序。实测
+// `--days 5000 --new-per-day 20 --review-limit 200` 76.6 s，其中 74 s 是那
+// 个每日全量排序。这里换成「到期队列 + 未来最小堆」之后，每天的排序只覆盖
+// 当天新到期的那一小撮，全表扫描两趟都消失了。
+// ---------------------------------------------------------------------------
+
+///|
+/// 到期次序的全序：(due 升序, card_id「长度优先」升序)。
+///
+/// 与旧实现逐字相同 —— 这是**可观察行为**的一部分（决定 `--review-limit`
+/// 截断时先复习哪张）。
+///
+/// ## 为什么平局用**下标**而不是 `card_id`
+///
+/// 本函数只服务 `simulate`，而 simulate 的卡号是它自己按
+/// `"c" + next_card_no.to_string()`、从 0 开始逐个加一生成的，且每张卡的
+/// 下标就是它被生成时的序号。于是字符串比较退化为
+///
+///     "c0" … "c9"（长度 2） < "c10" … "c99"（长度 3） < …
+///
+/// 即**先比位数、再比同位数下的数值** —— 因为同一位数内两位数字串的字典序
+/// 与数值序一致，而 `next_card_no` 单调递增。这正是 MoonBit `String` 的
+/// `<`（先比长度、再逐字符）在本 id 集合上的取值，于是
+///
+///     下标 a < 下标 b  ⟺  card_id(a) < card_id(b)
+///
+/// 对 simulate 生成的全部 id 成立。这不是"近似"，是集合内的恒等；
+/// 锁在 `src/simulate_tie_order_test.mbt`（穷举 0..20000 全部相邻对）。
+///
+/// 换掉字符串比较省两件事：每次比较不再复制两个 `CardState` 结构体
+/// （9 字段含 `String`），也不再走字符串长度 + 逐字符比较。堆/排序每天要
+/// 做 O(队列) 次比较，这是 `d90-n20-rl200` 这类**小配置**的主要开销来源。
+fn due_cmp(due_of : Array[Int64], a : Int32, b : Int32) -> Int32 {
+  let da = due_of[a]
+  let db = due_of[b]
+  if da < db {
+    -1
+  } else if da > db {
+    1
+  } else if a < b {
+    -1
+  } else if a > b {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// 最小堆上浮。`heap` 存的是卡片下标，比较键由 `due_cmp` 给出。
+fn heap_sift_up(heap : Array[Int32], due_of : Array[Int64], at : Int32) -> Unit {
+  let mut i = at
+  while i > 0 {
+    let parent = (i - 1) / 2
+    if due_cmp(due_of, heap[i], heap[parent]) < 0 {
+      let tmp = heap[i]
+      heap[i] = heap[parent]
+      heap[parent] = tmp
+      i = parent
+    } else {
+      break
+    }
+  }
+}
+
+///|
+/// 入堆。
+fn heap_push(heap : Array[Int32], due_of : Array[Int64], idx : Int32) -> Unit {
+  heap.push(idx)
+  heap_sift_up(heap, due_of, heap.length() - 1)
+}
+
+///|
+/// 弹出堆顶（调用方保证非空）并下沉恢复堆序。
+fn heap_pop(heap : Array[Int32], due_of : Array[Int64]) -> Int32 {
+  let top = heap[0]
+  let last = heap[heap.length() - 1]
+  heap.truncate(heap.length() - 1)
+  if heap.length() > 0 {
+    heap[0] = last
+    let n = heap.length()
+    let mut i = 0
+    while true {
+      let l = 2 * i + 1
+      let r = l + 1
+      let mut best = i
+      if l < n && due_cmp(due_of, heap[l], heap[best]) < 0 {
+        best = l
+      }
+      if r < n && due_cmp(due_of, heap[r], heap[best]) < 0 {
+        best = r
+      }
+      if best == i {
+        break
+      }
+      let tmp = heap[i]
+      heap[i] = heap[best]
+      heap[best] = tmp
+      i = best
+    }
+  }
+  top
+}
+
 ///|
 /// 运行时中止信息（2026-11-13 追加轮：运行时工作预算）。
 ///
@@ -371,60 +479,101 @@ pub fn[T : Scheduler] simulate_with_budget(
   let out : Array[SimDay] = []
   // 所有卡的状态。用 Array 顺序存，索引稳定，便于原地更新。
   let states : Array[CardState] = []
+  // ── 到期集合：已到期未复习的卡（`states` 下标），按 (due, card_id) 升序 ──
+  //
+  // `due_buf[0..due_head]` 是**本窗口内已复习**的残渣（只为下标稳定，随时压缩）；
+  // `due_buf[due_head..]` 才是「到期但没排上」的队列。
+  //
+  // 为什么换成这个结构（2026-12-03 性能审计，见 `bench/sim` 的 before/after）：
+  // 旧实现每天 (a) 全表扫描 1 次找到期卡、(b) 对**整条到期队列**排序一次、
+  // (c) 全表扫描第 2 次数积压。三件事都是 O(卡数) 或 O(队列 × log 队列)，
+  // 每天做一遍 ⇒ O(days × cards)。实测 `--days 5000 --new-per-day 20
+  // --review-limit 200` 单测 76.6 s，其中 74 s 是那个每日全量排序
+  // （消融：只删 `sort_by` 一行 → 2.22 s）。
+  //
+  // 新结构的依据是**两条可证的性质**：
+  //   1. 复习后 `due > now` 恒成立（三种调度器的间隔都 >= 1 天，
+  //      且 `add_days` 夹取后不会回退）⇒ 被复习的卡一定离开到期集合；
+  //   2. 未复习的卡 `due` 不变 ⇒ 队列相对次序不变。
+  // 于是「昨天的到期队列」在追加「今天新到期的卡」之后**仍然有序**，
+  // 每天只需要排序「今天新到的这一小撮」。
+  // 与 `states` 平行的 `due` 镜像：堆/排序比较只读这一列 `Int64`，不再每次
+  // 比较都复制一份 9 字段的 `CardState`。
+  let due_of : Array[Int64] = []
+  let due_buf : Array[Int32] = []
+  let mut due_head = 0
+  // ── 未到期的卡：(due, card_id) 最小堆 ──
+  //
+  // 只装 `due > now` 的卡，每天弹出堆顶直到 `due > now`，弹出的那一段
+  // **天然按 (due, card_id) 升序**（堆序展开），正好是当天新到期的集合。
+  let future : Array[Int32] = []
   let mut total_reviews = 0
   let mut max_backlog = 0
   let mut next_card_no = 0
   let mut day = 0
   let mut work : Int64 = 0L
+  // 「复习后 due 没有前进」的卡（只有自定义 Scheduler 能触发）：它们的
+  // (due, card_id) 次序无法靠追加维持，次日对整条队列重排一次。
+  let mut resort_due = false
   while day < config.days {
     let now = day_start(day)
+    if resort_due {
+      resort_due = false
+      if due_head > 0 {
+        let keep = due_buf.length() - due_head
+        for i in 0..<keep {
+          due_buf[i] = due_buf[due_head + i]
+        }
+        due_buf.truncate(keep)
+        due_head = 0
+      }
+      due_buf.sort_by(fn(a, b) { due_cmp(due_of, a, b) })
+    }
     // --- 1. 新卡入场 ---
     let new_today = if config.new_per_day > 0 { config.new_per_day } else { 0 }
+    let fresh : Array[Int32] = []
     let mut n = 0
     while n < new_today {
       let cid = "c" + next_card_no.to_string()
       states.push(s.init(cid, now))
+      due_of.push(states[states.length() - 1].due)
+      let idx = states.length() - 1
+      // 契约上 `init` 的 `due == now`，但 `CardState` 是 pub(all)、
+      // 自定义 Scheduler 可以给别的值 —— 按实际 due 分流，语义不变。
+      if states[idx].due <= now {
+        fresh.push(idx)
+      } else {
+        heap_push(future, due_of, idx)
+      }
       next_card_no = next_card_no + 1
       n = n + 1
     }
-    // --- 2. 找到期卡 ---
-    let due_idx : Array[Int32] = []
-    let mut i = 0
-    while i < states.length() {
-      if states[i].due <= now {
-        due_idx.push(i)
-      }
-      i = i + 1
+    // --- 2. 弹出今天新到期的卡 ---
+    while future.length() > 0 && due_of[future[0]] <= now {
+      fresh.push(heap_pop(future, due_of))
     }
-    let due_cards = due_idx.length()
-    // --- 3. 排序：due 升序，其次 card_id 升序 ---
-    due_idx.sort_by(fn(a, b) {
-      let sa = states[a]
-      let sb = states[b]
-      if sa.due < sb.due {
-        -1
-      } else if sa.due > sb.due {
-        1
-      } else if sa.card_id < sb.card_id {
-        -1
-      } else if sa.card_id > sb.card_id {
-        1
-      } else {
-        0
-      }
-    })
-    // --- 4. 复习上限截断 ---
+    // 堆弹出的那段已有序，新卡那段无序；统一排「今天新到的」这一小撮。
+    // 排序键与旧实现逐字相同：(due 升序, card_id 字典序升序)。
+    fresh.sort_by(fn(a, b) { due_cmp(due_of, a, b) })
+    for idx in fresh {
+      due_buf.push(idx)
+    }
+    let due_cards = due_buf.length() - due_head
+
+    // --- 3. 复习上限截断 ---
     let limit = if config.review_limit > 0 && config.review_limit < due_cards {
       config.review_limit
     } else {
       due_cards
     }
-    // --- 5. 逐张复习 ---
+
+    // --- 4. 逐张复习 ---
     let mut reviewed = 0
     let mut retained = 0
+    let mut late = 0
     let mut j = 0
     while j < limit {
-      let idx = due_idx[j]
+      let idx = due_buf[due_head + j]
       let before = states[idx]
       // ⚠️ 关键修正：喂给 grade_fn 的不是原始状态，而是把 `interval_days`
       // 换成「真实已过天数」（now - last_review）之后的副本。
@@ -458,21 +607,50 @@ pub fn[T : Scheduler] simulate_with_budget(
         retained = retained + 1
       }
       states[idx] = s.review(before, g, now)
+      due_of[idx] = states[idx].due
+      if states[idx].due <= now {
+        // 复习后仍然到期 ⇔ 新 due 没有越过 `now`。三种内置调度器的间隔
+        // 都 >= 1 天（`add_days` 也把负间隔夹到 0 而不会回退），所以这里
+        // **不可达**；自定义 `Scheduler` 可以给出这种状态。
+        // 语义：它明天仍然到期，且**今天**就计入积压。
+        late = late + 1
+        due_buf.push(idx)
+        resort_due = true
+      } else {
+        // 复习后 due 前进 ⇒ 它离开到期集合，等 `due` 到了再回到队列。
+        heap_push(future, due_of, idx)
+      }
       reviewed = reviewed + 1
       total_reviews = total_reviews + 1
       j = j + 1
     }
-    // --- 6. 统计积压 ---
-    let mut backlog = 0
-    let mut k = 0
-    while k < states.length() {
-      if states[k].due <= now {
-        backlog = backlog + 1
-      }
-      k = k + 1
-    }
+    due_head = due_head + limit
+    // --- 5. 统计积压 ---
+    //
+    // 旧实现再全表扫一遍数 `due <= now`。那一步是 O(卡数)，每天一次，
+    // 而它数的东西**恒等于**
+    //
+    //     没排上的（`due_cards - limit`） + 复习后 due 没前进的（`late`）
+    //
+    // ——前者是同一批卡（`due` 没被改动），后者按上面的判据逐张计过。
+    // 这是 `INVARIANTS.md` 的 **S-3**（积压恒等式），锁在
+    // `src/simulate_backlog_identity_test.mbt`。
+    //
+    // 该恒等式的**前提**是「复习成功的卡一定离开到期集合」，也就是
+    // 「新 due > now」。三种内置调度器满足（间隔 >= 1 天）；自定义
+    // `Scheduler` 不满足时由上面的 `late` 分支补上，仍是逐张精确的。
+    let backlog = due_cards - limit + late
     if backlog > max_backlog {
       max_backlog = backlog
+    }
+    // 压缩已复习残渣（摊还 O(1)：只在占了一半以上时搬一次）。
+    if due_head > 0 && due_head >= due_buf.length() - due_head {
+      let keep = due_buf.length() - due_head
+      for i in 0..<keep {
+        due_buf[i] = due_buf[due_head + i]
+      }
+      due_buf.truncate(keep)
+      due_head = 0
     }
     // --- 7. 运行时工作预算 ---
     //
