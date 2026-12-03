@@ -554,7 +554,13 @@ pub fn[T : Scheduler] simulate_with_budget(
     }
     // 堆弹出的那段已有序，新卡那段无序；统一排「今天新到的」这一小撮。
     // 排序键与旧实现逐字相同：(due 升序, card_id 字典序升序)。
-    fresh.sort_by(fn(a, b) { due_cmp(due_of, a, b) })
+    //
+    // 长度 <= 1 时跳过 `sort_by`：即使只有 0/1 个元素，`sort_by` 也要走一遍
+    // 闭包构造与参数校验。`d90-n20-rl200` 这类小配置每天只到 20–25 张，
+    // 这一步单独就是可测的常数开销。
+    if fresh.length() > 1 {
+      fresh.sort_by(fn(a, b) { due_cmp(due_of, a, b) })
+    }
     for idx in fresh {
       due_buf.push(idx)
     }

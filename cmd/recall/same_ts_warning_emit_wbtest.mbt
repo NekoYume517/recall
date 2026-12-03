@@ -12,14 +12,6 @@
 //      API.md，这句话必须出现在他看得到的地方。
 
 ///|
-/// 造一份「k 卡有一条同刻对」的日志文本（JSONL）。
-fn rc20_tied_log_text() -> String {
-  "{\"card_id\":\"k\",\"reviewed_at\":1700000000,\"due_at\":1700000000,\"grade\":3,\"elapsed_days\":1}\n" +
-  "{\"card_id\":\"k\",\"reviewed_at\":1700086400,\"due_at\":1700086400,\"grade\":4,\"elapsed_days\":1}\n" +
-  "{\"card_id\":\"k\",\"reviewed_at\":1700086400,\"due_at\":1700086400,\"grade\":0,\"elapsed_days\":1}\n"
-}
-
-///|
 /// 造一份「无同刻」的日志文本（同样三条事件，时刻各不同）。
 fn rc20_untied_log_text() -> String {
   "{\"card_id\":\"k\",\"reviewed_at\":1700000000,\"due_at\":1700000000,\"grade\":3,\"elapsed_days\":1}\n" +

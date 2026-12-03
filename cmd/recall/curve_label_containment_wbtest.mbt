@@ -51,19 +51,6 @@ fn rc33_digits(curve : Array[(Double, Double, Double)]) -> Int32 {
 }
 
 ///|
-/// 老写法（RC-31 那版，上界用最近取整）——只用来做「它必然违反包含性」的
-/// 反向自证，不参与生产路径。
-fn rc33_legacy_label(
-  lo : Double,
-  hi : Double,
-  digits : Int32,
-  is_last : Bool,
-) -> String {
-  let close = if is_last { "]" } else { ")" }
-  "[" + fmt_float(lo, digits) + ", " + fmt_float(hi, digits) + close
-}
-
-///|
 test "RC-33: 打印区间必须包含桶的真实区间（上界朝外取整）" {
   let curve = @lib.retention_curve(rc33_hi_sample_log(), 8)
   let digits = rc33_digits(curve)
