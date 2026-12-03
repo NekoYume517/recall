@@ -91,6 +91,15 @@ test "RC-22-5b: 权威声明本身不是 0（反向判据：不许用 0 蒙过�
 
 ///|
 /// 源码树里的 `test "…"` 块数。两个能放测试的目录，与 bitnum / ltcode 同形。
+///
+/// **基准块是 `test` 块，但不是测试。** `moon bench` 跑的是
+/// `test "…" (it : @bench.T) {`，`moon test` 不跑它们，所以它们不出现在
+/// `Total tests:` 里。判据「一个 `test "` 块 == 一条测试」因此必须点名这个
+/// 例外，否则加一个基准就会让文档里那个数字对不上 —— 实测：`src/` 里放三个
+/// 基准块后，`moon test` 报 820，而这个计数器答 827。
+///
+/// 判据是**参数表**不是名字：`(it : @bench.T)` 才是让它成为基准的东西，
+/// 把它命名成含 "bench" 的字样改变不了任何行为。
 fn rc22_tree_test_count() -> Int32 raise {
   let mut total = 0
   for dir in ["src", "cmd/recall"] {
@@ -100,6 +109,10 @@ fn rc22_tree_test_count() -> Int32 raise {
         for line in text.split("\n") {
           // `test "…" {` 在第 0 列；注释里的 `test` 前面有 `//`，不会误计。
           if line.has_prefix("test \"") {
+            if line.contains("@bench.T") {
+              // 基准：`moon bench` 跑，`moon test` 看不见。
+              continue
+            }
             total = total + 1
           }
         }

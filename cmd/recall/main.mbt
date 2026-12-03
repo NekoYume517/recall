@@ -1455,11 +1455,6 @@ fn rc21_constants_rendered() -> String {
 }
 
 ///|
-/// 「一周 3650 万张」那个描述性数字的来源：其实 help 里没用到，删掉即可。
-/// 这里保留函数是为了让白名单有据可查（见 usage_constants_wbtest）。
-fn cli_noop_unused() -> Int32 {
-  0
-}
 
 ///|
 /// `--days` 的量级守卫：负数非法；比照 `--buckets` 的上限思路，

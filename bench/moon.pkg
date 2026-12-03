@@ -1,0 +1,12 @@
+import {
+  "NekoYume517/recall/src" @lib,
+  "moonbitlang/x/fs",
+  "moonbitlang/x/sys",
+  "moonbitlang/core/env",
+  "moonbitlang/core/bench" @cbench,
+  "moonbitlang/core/math",
+}
+
+pkgtype(kind: "executable")
+
+warnings = "-implicit_impl_as_method-unused_package-test_unqualified_package-deprecated"

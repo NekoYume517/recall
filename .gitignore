@@ -4,3 +4,5 @@ target/
 .mooncakes/
 .moonagent/
 *.wasm
+bench/data/
+bench/results/

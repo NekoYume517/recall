@@ -532,12 +532,29 @@ fn field_double(
 fn grade_spelling_from_line(line : StringView) -> String? {
   let raw = line.to_owned()
   let marker = "\"grade\""
+  let mlen = marker.length()
+  let n = raw.length()
+  // 逐位比较，**不切片、不分配**（2026-12-03 性能审计）。
+  //
+  // 旧写法是 `raw[i:i + mlen].to_owned() == marker`：每前进一个字符就分配一个
+  // 长度 7 的 `String` 再比。一行 100 字节的日志要分配近百次，而
+  // `event_from_line` 对**每一行**都要调它一次 —— 10 万行日志实测 9.4 s
+  // （94 µs/事件），`stats` 一个只读日志的命令也要 9.6 s。
+  //
+  // 语义完全不变：比较的是同一段字节，只是不再把每段复制出来。
   let mut i = 0
   let mut last : String? = None
-  while i + marker.length() <= raw.length() {
-    if raw[i:i + marker.length()].to_owned() == marker {
-      let mut j = i + marker.length()
-      while j < raw.length() &&
+  while i + mlen <= n {
+    let mut hit = true
+    for k = 0; k < mlen; k = k + 1 {
+      if raw[i + k] != marker[k] {
+        hit = false
+        break
+      }
+    }
+    if hit {
+      let mut j = i + mlen
+      while j < n &&
             (
               raw[j] == ' ' ||
               raw[j] == '\t' ||
@@ -546,9 +563,9 @@ fn grade_spelling_from_line(line : StringView) -> String? {
             ) {
         j = j + 1
       }
-      if j < raw.length() && raw[j] == ':' {
+      if j < n && raw[j] == ':' {
         j = j + 1
-        while j < raw.length() &&
+        while j < n &&
               (
                 raw[j] == ' ' ||
                 raw[j] == '\t' ||
@@ -558,7 +575,7 @@ fn grade_spelling_from_line(line : StringView) -> String? {
           j = j + 1
         }
         let start = j
-        while j < raw.length() && raw[j] != ',' && raw[j] != '}' {
+        while j < n && raw[j] != ',' && raw[j] != '}' {
           j = j + 1
         }
         if start < j {

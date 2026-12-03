@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/x/fs",
+  "moonbitlang/core/env",
+  "moonbitlang/core/bench" @cbench,
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/math",
+}
+
+pkgtype(kind: "executable")
+
+warnings = "-implicit_impl_as_method-unused_package-test_unqualified_package-deprecated"
